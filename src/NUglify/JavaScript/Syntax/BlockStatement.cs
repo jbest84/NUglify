@@ -363,6 +363,96 @@ namespace NUglify.JavaScript.Syntax
             }
         }
 
+        internal void MoveChild(int fromIndex, int toIndex)
+        {
+            if (fromIndex != toIndex)
+            {
+                m_list[toIndex] = m_list[fromIndex];
+                m_list[fromIndex] = null;
+            }
+        }
+
+        internal void Truncate(int newCount)
+        {
+            if (newCount < m_list.Count)
+            {
+                this.IsConcise = false;
+                for (var ndx = newCount; ndx < m_list.Count; ++ndx)
+                {
+                    UnlinkParent(m_list[ndx]);
+                }
+
+                m_list.RemoveRange(newCount, m_list.Count - newCount);
+            }
+        }
+
+        internal void ReplaceChildAt(int index, AstNode newNode)
+        {
+            var oldNode = m_list[index];
+            if (oldNode != null && oldNode.Parent == this)
+            {
+                oldNode.Parent = null;
+            }
+
+            if (newNode == null)
+            {
+                this.IsConcise = false;
+                m_list[index] = null;
+            }
+            else
+            {
+                m_list[index] = newNode;
+                newNode.Parent = this;
+                if (this.IsConcise && !newNode.IsExpression)
+                {
+                    this.IsConcise = false;
+                }
+            }
+        }
+
+        internal void CompactNulls()
+        {
+            var writeIndex = 0;
+            for (var readIndex = 0; readIndex < m_list.Count; ++readIndex)
+            {
+                var item = m_list[readIndex];
+                if (item != null)
+                {
+                    if (writeIndex != readIndex)
+                    {
+                        m_list[writeIndex] = item;
+                    }
+
+                    ++writeIndex;
+                }
+            }
+
+            if (writeIndex < m_list.Count)
+            {
+                this.IsConcise = false;
+                m_list.RemoveRange(writeIndex, m_list.Count - writeIndex);
+            }
+        }
+
+        internal void ReplaceAll(List<AstNode> newItems)
+        {
+            this.IsConcise = false;
+            for (var ndx = 0; ndx < m_list.Count; ++ndx)
+            {
+                UnlinkParent(m_list[ndx]);
+            }
+
+            m_list = newItems;
+            for (var ndx = 0; ndx < m_list.Count; ++ndx)
+            {
+                var item = m_list[ndx];
+                if (item != null)
+                {
+                    item.Parent = this;
+                }
+            }
+        }
+
         void Unconcise()
         {
             // Instead of implicitly returning the one expression, we're

@@ -1,4 +1,4 @@
-﻿// ReorderScopeVisitor.cs
+// ReorderScopeVisitor.cs
 //
 // Copyright 2011 Microsoft Corporation
 //
@@ -122,10 +122,7 @@ namespace NUglify.JavaScript.Visitors
                 if (visitor.m_varStatements != null && visitor.m_varStatements.Count > 1)
                 {
                     // then we want to move all variable declarations after to the top (after the functions)
-                    foreach (var varStatement in visitor.m_varStatements)
-                    {
-                        insertAt = RelocateVar(block, insertAt, varStatement);
-                    }
+                    RelocateVars(block, insertAt, visitor.m_varStatements);
                 }
 
                 // then we want to do the same thing for all child functions (declarations AND other)
@@ -300,21 +297,105 @@ namespace NUglify.JavaScript.Visitors
             return false;
         }
 
-        static int RelocateVar(BlockStatement block, int insertAt, VarDeclaration varStatement)
+        static void RelocateVars(BlockStatement block, int insertAt, List<VarDeclaration> varStatements)
+        {
+            Dictionary<AstNode, int> blockIndexMap = null;
+            var useIndexMap = varStatements.Count > 8 && block.Count > 16;
+            var hasNulls = false;
+            var cachedNextIndex = -1;
+
+            foreach (var varStatement in varStatements)
+            {
+                insertAt = RelocateVar(block, insertAt, varStatement, useIndexMap, ref blockIndexMap, ref hasNulls, ref cachedNextIndex);
+            }
+
+            if (hasNulls)
+            {
+                block.CompactNulls();
+            }
+        }
+
+        static Dictionary<AstNode, int> EnsureBlockIndexMap(BlockStatement block, ref Dictionary<AstNode, int> blockIndexMap)
+        {
+            if (blockIndexMap == null)
+            {
+                blockIndexMap = new Dictionary<AstNode, int>(block.Count);
+                for (var ndx = 0; ndx < block.Count; ++ndx)
+                {
+                    var item = block[ndx];
+                    if (item != null)
+                    {
+                        blockIndexMap[item] = ndx;
+                    }
+                }
+            }
+
+            return blockIndexMap;
+        }
+
+        static int CompactNullsTrackingIndex(BlockStatement block, int index)
+        {
+            var newIndex = 0;
+            var limit = index < block.Count ? index : block.Count;
+            for (var ndx = 0; ndx < limit; ++ndx)
+            {
+                if (block[ndx] != null)
+                {
+                    ++newIndex;
+                }
+            }
+
+            block.CompactNulls();
+            return newIndex;
+        }
+
+        static int RelocateVar(
+            BlockStatement block,
+            int insertAt,
+            VarDeclaration varStatement,
+            bool useIndexMap,
+            ref Dictionary<AstNode, int> blockIndexMap,
+            ref bool hasNulls,
+            ref int cachedNextIndex)
         {
             insertAt = ValidInsertIndex(block, insertAt);
+            while (hasNulls && insertAt < block.Count && block[insertAt] == null)
+            {
+                ++insertAt;
+            }
 
             var forInParent = varStatement.Parent as ForInStatement;
             if (forInParent != null)
             {
+                if (hasNulls)
+                {
+                    insertAt = CompactNullsTrackingIndex(block, insertAt);
+                    hasNulls = false;
+                    blockIndexMap = null;
+                    cachedNextIndex = -1;
+                }
+
+                var previousCount = block.Count;
                 insertAt = ReorderScopeVisitor.RelocateForInVar(block, insertAt, varStatement, forInParent);
+                if (block.Count != previousCount)
+                {
+                    blockIndexMap = null;
+                    cachedNextIndex = -1;
+                }
             }
             else
             {
                 // if the var statement is at the next position to insert, then we don't need
                 // to do anything.
                 var currentStatement = insertAt < block.Count ? block[insertAt] : null;
-                var nextStatement = insertAt + 1 < block.Count ? block[insertAt + 1] : null;
+                var nextIndex = cachedNextIndex > insertAt ? cachedNextIndex : insertAt + 1;
+                while (nextIndex < block.Count && block[nextIndex] == null)
+                {
+                    ++nextIndex;
+                }
+
+                cachedNextIndex = nextIndex;
+                var nextStatement = nextIndex < block.Count ? block[nextIndex] : null;
                 if (currentStatement != varStatement)
                 {
                     // check to see if the current position is a var and we are the NEXT statement.
@@ -327,7 +408,19 @@ namespace NUglify.JavaScript.Visitors
                         // two var-s one right after the other.
                         // just append our vardecls to the insertion point, then delete our statement
                         existingVar.Append(varStatement);
-                        block.RemoveAt(insertAt + 1);
+                        if (useIndexMap)
+                        {
+                            block.ReplaceChildAt(nextIndex, null);
+                            blockIndexMap?.Remove(varStatement);
+                            hasNulls = true;
+                            cachedNextIndex = nextIndex + 1;
+                        }
+                        else
+                        {
+                            block.RemoveAt(nextIndex);
+                            blockIndexMap = null;
+                            cachedNextIndex = -1;
+                        }
                     }
                     else if (existingVar != null
                         && (forStatement = varStatement.Parent as ForStatement) != null
@@ -339,7 +432,20 @@ namespace NUglify.JavaScript.Visitors
                         // rather than moving our vardecls into the outside var-statement, let's
                         // move the outside var-statement into our for-statement.
                         varStatement.InsertAt(0, existingVar);
-                        block.RemoveAt(insertAt);
+                        if (useIndexMap)
+                        {
+                            block.ReplaceChildAt(insertAt, null);
+                            blockIndexMap?.Remove(existingVar);
+                            hasNulls = true;
+                            insertAt = nextIndex;
+                            cachedNextIndex = -1;
+                        }
+                        else
+                        {
+                            block.RemoveAt(insertAt);
+                            blockIndexMap = null;
+                            cachedNextIndex = -1;
+                        }
                     }
                     else
                     {
@@ -455,13 +561,56 @@ namespace NUglify.JavaScript.Visitors
                                 // replace the var with the expression.
                                 // we still have a pointer to the var, so we can insert it back into the proper
                                 // place next.
-                                varStatement.Parent.ReplaceChild(varStatement, expression);
+                                if (useIndexMap && varStatement.Parent == block)
+                                {
+                                    var map = EnsureBlockIndexMap(block, ref blockIndexMap);
+                                    if (map.TryGetValue(varStatement, out var varIndex))
+                                    {
+                                        block.ReplaceChildAt(varIndex, expression);
+                                        map.Remove(varStatement);
+                                        map[expression] = varIndex;
+                                    }
+                                    else
+                                    {
+                                        varStatement.Parent.ReplaceChild(varStatement, expression);
+                                    }
+                                }
+                                else
+                                {
+                                    varStatement.Parent.ReplaceChild(varStatement, expression);
+                                }
                             }
                             else
                             {
                                 // no initializers.
                                 // just remove the var statement altogether
-                                varStatement.Parent.ReplaceChild(varStatement, null);
+                                if (useIndexMap && varStatement.Parent == block)
+                                {
+                                    var map = EnsureBlockIndexMap(block, ref blockIndexMap);
+                                    if (map.TryGetValue(varStatement, out var varIndex))
+                                    {
+                                        block.ReplaceChildAt(varIndex, null);
+                                        map.Remove(varStatement);
+                                        hasNulls = true;
+                                        if (varIndex == cachedNextIndex)
+                                        {
+                                            cachedNextIndex = varIndex + 1;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        varStatement.Parent.ReplaceChild(varStatement, null);
+                                    }
+                                }
+                                else
+                                {
+                                    varStatement.Parent.ReplaceChild(varStatement, null);
+                                    if (varStatement.Parent == null)
+                                    {
+                                        blockIndexMap = null;
+                                        cachedNextIndex = -1;
+                                    }
+                                }
                             }
 
                             // if the statement at the insertion point is a var-statement already,
@@ -475,8 +624,16 @@ namespace NUglify.JavaScript.Visitors
                             }
                             else
                             {
+                                if (hasNulls)
+                                {
+                                    insertAt = CompactNullsTrackingIndex(block, insertAt);
+                                    hasNulls = false;
+                                }
+
                                 // move the var to the insert point, incrementing the position or next time
                                 block.Insert(ValidInsertIndex(block, insertAt), varStatement);
+                                blockIndexMap = null;
+                                cachedNextIndex = -1;
                             }
                         }
                     }
@@ -572,55 +729,64 @@ namespace NUglify.JavaScript.Visitors
         // unnest any child blocks
         static void UnnestBlocks(BlockStatement node)
         {
-            // walk the list of items backwards -- if we come
-            // to any blocks, unnest the block recursively. 
-            // Remove any empty statements as well.
-            // We walk backwards because we could be adding any number of statements 
-            // and we don't want to have to modify the counter.
-            for (int ndx = node.Count - 1; ndx >= 0; --ndx)
+            var needsRebuild = false;
+            for (var ndx = 0; ndx < node.Count; ++ndx)
             {
-                var nestedBlock = node[ndx] as BlockStatement;
-                if (nestedBlock != null)
+                var child = node[ndx];
+                if (child is BlockStatement nestedBlock)
                 {
-                    // unnest recursively
                     UnnestBlocks(nestedBlock);
-
-                    // if the block has a block scope, then we can't really unnest it
-                    // without merging lexical scopes
                     if (!nestedBlock.HasOwnScope)
                     {
-                        // remove the nested block
-                        node.RemoveAt(ndx);
-
-                        // then start adding the statements in the nested block to our own.
-                        // go backwards so we can just keep using the same index
-                        node.InsertRange(ndx, nestedBlock.Children);
+                        needsRebuild = true;
                     }
                 }
-                else if (node[ndx] is EmptyStatement)
+                else if (child is EmptyStatement)
                 {
-                    // remove empty statements (lone semicolons)
-                    node.RemoveAt(ndx);
+                    needsRebuild = true;
                 }
-                else if (ndx > 0)
+                else if (ndx > 0
+                    && child is ConditionalCompilationComment
+                    && node[ndx - 1] is ConditionalCompilationComment)
                 {
-                    // see if the previous node is a conditional-compilation comment, because
-                    // we will also combine adjacent those
-                    var previousComment = node[ndx - 1] as ConditionalCompilationComment;
-                    if (previousComment != null)
-                    {
-                        ConditionalCompilationComment thisComment = node[ndx] as ConditionalCompilationComment;
-                        if (thisComment != null)
-                        {
-                            // two adjacent conditional comments -- combine them into the first.
-                            previousComment.Statements.Append(thisComment.Statements);
-
-                            // and remove the second one (which is now a duplicate)
-                            node.RemoveAt(ndx);
-                        }
-                    }
+                    needsRebuild = true;
                 }
             }
+
+            if (!needsRebuild)
+            {
+                return;
+            }
+
+            var rebuilt = new List<AstNode>(node.Count);
+            for (var ndx = 0; ndx < node.Count; ++ndx)
+            {
+                var child = node[ndx];
+                if (child is BlockStatement nestedBlock && !nestedBlock.HasOwnScope)
+                {
+                    foreach (var nestedChild in nestedBlock.Children)
+                    {
+                        rebuilt.Add(nestedChild);
+                    }
+                }
+                else if (child is EmptyStatement)
+                {
+                    // remove empty statements (lone semicolons)
+                }
+                else if (child is ConditionalCompilationComment thisComment
+                    && rebuilt.Count > 0
+                    && rebuilt[rebuilt.Count - 1] is ConditionalCompilationComment previousComment)
+                {
+                    // two adjacent conditional comments -- combine them into the first.
+                    previousComment.Statements.Append(thisComment.Statements);
+                }
+                else
+                {
+                    rebuilt.Add(child);
+                }
+            }
+
+            node.ReplaceAll(rebuilt);
         }
 
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Maintainability", "CA1502:AvoidExcessiveComplexity")]
@@ -649,48 +815,70 @@ namespace NUglify.JavaScript.Visitors
 	                }
                 }
 
-                if (m_combineAdjacentVars)
+                if (m_combineAdjacentVars && node.Count > 1)
                 {
-                    // look at the statements in the block. 
-                    // if there are multiple var statements adjacent to each other, combine them.
-                    // walk BACKWARDS down the list because we'll be removing items when we encounter
-                    // multiple vars, etc.
-                    // we also don't need to check the first one, since there is nothing before it.
-                    for (int ndx = node.Count - 1; ndx > 0; --ndx)
+                    // look at the statements in the block.
+                    // if there are multiple var/let/const statements adjacent to each other, combine them.
+                    // walk FORWARDS and compact in-place so each declaration is only appended once (O(N))
+                    // rather than repeatedly copying growing lists into preceding statements.
+                    var writeIndex = 0;
+                    for (var readIndex = 1; readIndex < node.Count; ++readIndex)
                     {
-                        var previousDeclaration = node[ndx - 1] as Declaration;
+                        var current = node[readIndex];
+                        var previous = node[writeIndex];
+                        var merged = false;
+
+                        var previousDeclaration = previous as Declaration;
                         if (previousDeclaration != null)
                         {
-                            if (previousDeclaration.StatementToken == DeclarationType(node[ndx]))
+                            if (previousDeclaration.StatementToken == DeclarationType(current))
                             {
-                                // add the items in this VAR to the end of the previous
-                                previousDeclaration.Append(node[ndx]);
-
-                                // delete this item from the block
-                                node.RemoveAt(ndx);
+                                // add the items in this declaration to the end of the previous
+                                previousDeclaration.Append(current);
+                                merged = true;
                             }
                         }
                         else
                         {
-                            // if this node and hte previous node are both export declaration statements of the same type...
-                            var previousExport = node[ndx - 1] as ExportStatement;
+                            // if this node and the previous node are both export declaration statements of the same type...
+                            var previousExport = previous as ExportStatement;
                             if (previousExport != null && previousExport.Count == 1 && previousExport.ModuleName.IsNullOrWhiteSpace())
                             {
                                 var declarationType = DeclarationType(previousExport[0]);
                                 if (declarationType != JSToken.None)
                                 {
-                                    var thisExport = node[ndx] as ExportStatement;
+                                    var thisExport = current as ExportStatement;
                                     if (thisExport != null && thisExport.Count == 1 && thisExport.ModuleName.IsNullOrWhiteSpace()
                                         && declarationType == DeclarationType(thisExport[0]))
                                     {
                                         // merge our specifiers into the previous declaration's specifiers
-                                        // and remove this statement from the block
                                         ((Declaration)previousExport[0]).Append(thisExport[0]);
-                                        node.RemoveAt(ndx);
+                                        merged = true;
                                     }
                                 }
                             }
                         }
+
+                        if (merged)
+                        {
+                            if (current != null && current.Parent == node)
+                            {
+                                current.Parent = null;
+                            }
+                        }
+                        else
+                        {
+                            ++writeIndex;
+                            if (writeIndex != readIndex)
+                            {
+                                node.MoveChild(readIndex, writeIndex);
+                            }
+                        }
+                    }
+
+                    if (writeIndex + 1 < node.Count)
+                    {
+                        node.Truncate(writeIndex + 1);
                     }
                 }
 

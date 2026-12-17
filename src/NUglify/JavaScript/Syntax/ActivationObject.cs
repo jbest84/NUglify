@@ -29,6 +29,8 @@ namespace NUglify.JavaScript.Syntax
 
         bool m_useStrict;//= false;
         bool m_isKnownAtCompileTime;
+        readonly NameDeclarationSet m_varDeclaredNames;
+        readonly NameDeclarationSet m_lexicallyDeclaredNames;
 
         #endregion
 
@@ -150,8 +152,10 @@ namespace NUglify.JavaScript.Syntax
 
             // create the two lists of declared items for this scope
             ScopeLookups = new HashSet<LookupExpression>();
-            VarDeclaredNames = new HashSet<INameDeclaration>();
-            LexicallyDeclaredNames = new HashSet<INameDeclaration>();
+            m_varDeclaredNames = new NameDeclarationSet();
+            m_lexicallyDeclaredNames = new NameDeclarationSet();
+            VarDeclaredNames = m_varDeclaredNames;
+            LexicallyDeclaredNames = m_lexicallyDeclaredNames;
 
             GhostedCatchParameters = new HashSet<BindingIdentifier>();
             GhostedFunctions = new HashSet<FunctionObject>();
@@ -486,6 +490,7 @@ namespace NUglify.JavaScript.Syntax
 
         void AnalyzeNonGlobalScope()
         {
+            Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals = null;
             foreach (var variableField in NameTable.Values)
             {
                 if (variableField.OuterField == null)
@@ -499,7 +504,7 @@ namespace NUglify.JavaScript.Syntax
                         && !variableField.IsExported
                         && variableField.OriginalContext != null)
                     {
-                        UnreferencedVariableField(variableField);
+                        UnreferencedVariableField(variableField, ref deferredRemovals);
                     }
                     else if (variableField.FieldType == FieldType.Local
                         && variableField.RefCount == 1
@@ -507,13 +512,66 @@ namespace NUglify.JavaScript.Syntax
                         && Settings.RemoveUnneededCode
                         && Settings.IsModificationAllowed(TreeModifications.RemoveUnusedVariables))
                     {
-                        SingleReferenceVariableField(variableField);
+                        SingleReferenceVariableField(variableField, ref deferredRemovals);
                     }
                 }
             }
+
+            FlushDeferredRemovals(deferredRemovals);
         }
 
-        void UnreferencedVariableField(JSVariableField variableField)
+        static void RemoveDeclarationItem(
+            Declaration declaration,
+            VariableDeclaration varDecl,
+            ref Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals)
+        {
+            if (declaration.Count > 16 || (deferredRemovals != null && deferredRemovals.ContainsKey(declaration)))
+            {
+                if (deferredRemovals == null)
+                {
+                    deferredRemovals = new Dictionary<Declaration, HashSet<VariableDeclaration>>();
+                }
+
+                if (!deferredRemovals.TryGetValue(declaration, out var set))
+                {
+                    set = new HashSet<VariableDeclaration>();
+                    deferredRemovals[declaration] = set;
+                }
+
+                set.Add(varDecl);
+                return;
+            }
+
+            declaration.Remove(varDecl);
+            if (declaration.Count == 0)
+            {
+                declaration.Parent.IfNotNull(p => p.ReplaceChild(declaration, null));
+            }
+        }
+
+        static void FlushDeferredRemovals(Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals)
+        {
+            if (deferredRemovals == null || deferredRemovals.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var pair in deferredRemovals)
+            {
+                var declaration = pair.Key;
+                declaration.RemoveWhere(pair.Value);
+                if (declaration.Count == 0)
+                {
+                    declaration.Parent.IfNotNull(p => p.ReplaceChild(declaration, null));
+                }
+            }
+
+            deferredRemovals.Clear();
+        }
+
+        void UnreferencedVariableField(
+            JSVariableField variableField,
+            ref Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals)
         {
             // see if the value is a function
             var functionObject = variableField.FieldValue as FunctionObject;
@@ -523,7 +581,7 @@ namespace NUglify.JavaScript.Syntax
             }
             else if (variableField.FieldType != FieldType.Argument && !variableField.WasRemoved)
             {
-                UnreferencedVariable(variableField);
+                UnreferencedVariable(variableField, ref deferredRemovals);
             }
         }
 
@@ -570,7 +628,9 @@ namespace NUglify.JavaScript.Syntax
             }
         }
 
-        void UnreferencedVariable(JSVariableField variableField)
+        void UnreferencedVariable(
+            JSVariableField variableField,
+            ref Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals)
         {
             var throwWarning = true;
 
@@ -612,11 +672,7 @@ namespace NUglify.JavaScript.Syntax
 
                             // remove the vardecl from the declaration list, and if the
                             // declaration list is now empty, remove it, too
-                            declaration.Remove(varDecl);
-                            if (declaration.Count == 0)
-                            {
-                                declaration.Parent.ReplaceChild(declaration, null);
-                            }
+                            RemoveDeclarationItem(declaration, varDecl, ref deferredRemovals);
                         }
                     }
                     else if (varDecl.Parent is ForInStatement)
@@ -627,6 +683,9 @@ namespace NUglify.JavaScript.Syntax
                 }
                 else if ((bindingIdentifier = nameDeclaration as BindingIdentifier) != null)
                 {
+                    // flush any pending removals before modifying binding patterns that may share a Declaration
+                    FlushDeferredRemovals(deferredRemovals);
+
                     // try deleting the binding pattern declaration
                     DeleteFromBindingPattern(bindingIdentifier, true);
                 }
@@ -642,7 +701,9 @@ namespace NUglify.JavaScript.Syntax
             }
         }
 
-        static void SingleReferenceVariableField(JSVariableField variableField)
+        static void SingleReferenceVariableField(
+            JSVariableField variableField,
+            ref Dictionary<Declaration, HashSet<VariableDeclaration>> deferredRemovals)
         {
             // local fields that only have one declaration
             if (variableField.Declarations.Count == 1)
@@ -699,11 +760,7 @@ namespace NUglify.JavaScript.Syntax
 
                                 // remove the vardecl from the declaration list
                                 // and if the declaration is now empty, remove it, too
-                                declaration.Remove(varDecl);
-                                if (declaration.Count == 0)
-                                {
-                                    declaration.Parent.IfNotNull(p => p.ReplaceChild(declaration, null));
-                                }
+                                RemoveDeclarationItem(declaration, varDecl, ref deferredRemovals);
                             }
                         }
                     }
@@ -966,9 +1023,10 @@ namespace NUglify.JavaScript.Syntax
                         }
                     }
 
+                    HashSet<ActivationObject> addedLexicalScopes = null;
                     foreach (var localField in localFields)
                     {
-                        AddLexicalNamesFromContainingScopes(avoidSet, localField);
+                        AddLexicalNamesFromContainingScopes(avoidSet, localField, ref addedLexicalScopes);
                     }
 
                     if (this is BlockScope && ContainsFunctionDeclaration(LexicallyDeclaredNames))
@@ -1000,7 +1058,10 @@ namespace NUglify.JavaScript.Syntax
             }
         }
 
-        static void AddLexicalNamesFromContainingScopes(HashSet<string> avoidSet, JSVariableField localField)
+        static void AddLexicalNamesFromContainingScopes(
+            HashSet<string> avoidSet,
+            JSVariableField localField,
+            ref HashSet<ActivationObject> addedLexicalScopes)
         {
             if (avoidSet == null || localField == null)
             {
@@ -1012,8 +1073,16 @@ namespace NUglify.JavaScript.Syntax
                 for (var ancestor = declaration as AstNode; ancestor != null; ancestor = ancestor.Parent)
                 {
                     var scope = GetContainingLexicalScope(ancestor);
-                    if (scope != null && scope.VarDeclaredName(localField.Name) != null)
+                    if (scope != null
+                        && (addedLexicalScopes == null || !addedLexicalScopes.Contains(scope))
+                        && scope.VarDeclaredName(localField.Name) != null)
                     {
+                        if (addedLexicalScopes == null)
+                        {
+                            addedLexicalScopes = new HashSet<ActivationObject>();
+                        }
+
+                        addedLexicalScopes.Add(scope);
                         foreach (var lexDecl in scope.LexicallyDeclaredNames)
                         {
                             avoidSet.Add(lexDecl.VariableField.IfNotNull(f => f.ToString()) ?? lexDecl.Name);
@@ -1252,34 +1321,98 @@ namespace NUglify.JavaScript.Syntax
 
         public INameDeclaration VarDeclaredName(string name)
         {
-            // check each var-decl name from inside this scope
-            foreach (var varDecl in this.VarDeclaredNames)
-            {
-                // if the name matches, return the field
-                if (string.CompareOrdinal(varDecl.Name, name) == 0)
-                {
-                    return varDecl;
-                }
-            }
-
-            // if we get here, we didn't find a match
-            return null;
+            return m_varDeclaredNames.FindByName(name);
         }
 
         public INameDeclaration LexicallyDeclaredName(string name)
         {
-            // check each var-decl name from inside this scope
-            foreach (var lexDecl in this.LexicallyDeclaredNames)
+            return m_lexicallyDeclaredNames.FindByName(name);
+        }
+
+        sealed class NameDeclarationSet : ICollection<INameDeclaration>
+        {
+            readonly HashSet<INameDeclaration> m_items = new HashSet<INameDeclaration>();
+            Dictionary<string, INameDeclaration> m_byName;
+            int m_version;
+            int m_mapVersion = -1;
+
+            public int Count => m_items.Count;
+
+            public bool IsReadOnly => false;
+
+            public void Add(INameDeclaration item)
             {
-                // if the name matches, return the field
-                if (string.CompareOrdinal(lexDecl.Name, name) == 0)
+                if (m_items.Add(item))
                 {
-                    return lexDecl;
+                    ++m_version;
                 }
             }
 
-            // if we get here, we didn't find a match
-            return null;
+            public void Clear()
+            {
+                if (m_items.Count > 0)
+                {
+                    m_items.Clear();
+                    ++m_version;
+                }
+            }
+
+            public bool Contains(INameDeclaration item) => m_items.Contains(item);
+
+            public void CopyTo(INameDeclaration[] array, int arrayIndex) => m_items.CopyTo(array, arrayIndex);
+
+            public bool Remove(INameDeclaration item)
+            {
+                if (m_items.Remove(item))
+                {
+                    ++m_version;
+                    return true;
+                }
+
+                return false;
+            }
+
+            public IEnumerator<INameDeclaration> GetEnumerator() => m_items.GetEnumerator();
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => m_items.GetEnumerator();
+
+            public INameDeclaration FindByName(string name)
+            {
+                if (name == null || m_items.Count == 0)
+                {
+                    return null;
+                }
+
+                if (m_items.Count <= 8)
+                {
+                    foreach (var decl in m_items)
+                    {
+                        if (string.CompareOrdinal(decl.Name, name) == 0)
+                        {
+                            return decl;
+                        }
+                    }
+
+                    return null;
+                }
+
+                if (m_byName == null || m_mapVersion != m_version)
+                {
+                    var map = new Dictionary<string, INameDeclaration>(m_items.Count, StringComparer.Ordinal);
+                    foreach (var decl in m_items)
+                    {
+                        if (decl.Name != null && !map.ContainsKey(decl.Name))
+                        {
+                            map[decl.Name] = decl;
+                        }
+                    }
+
+                    m_byName = map;
+                    m_mapVersion = m_version;
+                }
+
+                return m_byName.TryGetValue(name, out var found) ? found : null;
+            }
         }
 
         public void AddGlobal(string name)
