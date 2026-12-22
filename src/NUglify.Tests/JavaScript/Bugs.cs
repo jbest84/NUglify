@@ -1630,6 +1630,40 @@ var second;
             AssertMinifiedReparses(source);
         }
 
+        [TestCase("var C = class extends (a ? B : D) {};", "var C=class extends(a?B:D){}")]
+        [TestCase("var C = class extends (a || B) {};", "var C=class extends(a||B){}")]
+        [TestCase("var C = class extends (a, B) {};", "var C=class extends(a,B){}")]
+        [TestCase("var C = class extends (() => {}) {};", "var C=class extends(()=>{}){}")]
+        [TestCase("var C = class extends (-a) {};", "var C=class extends(-a){}")]
+        [TestCase("var C = class extends (a.b()) {};", "var C=class extends a.b(){}")]
+        [TestCase("var C = class extends (new A) {};", "var C=class extends new A{}")]
+        [TestCase("var C = class extends (class {}) {};", "var C=class extends class{}{}")]
+        public void ClassHeritageKeepsRequiredParens(string source, string expected)
+        {
+            AssertMinified(source, expected);
+            AssertMinifiedReparses(source);
+        }
+
+        [TestCase("var C = class { y = (a, b) };", "var C=class{y=(a,b);}")]
+        [TestCase("var C = class { static y = (a, b) };", "var C=class{static y=(a,b);}")]
+        [TestCase("var C = class { #y = (a, b); m() { return this.#y } };", "var C=class{#y=(a,b);m(){return this.#y}}")]
+        [TestCase("({ a = (b, c) } = d);", "({a=(b,c)}=d)")]
+        [TestCase("var { a = (b, c) } = d;", "var{a=(b,c)}=d")]
+        public void CommaInitializerKeepsParens(string source, string expected)
+        {
+            AssertMinified(source, expected);
+            AssertMinifiedReparses(source);
+        }
+
+        [TestCase("function* g() { return (yield) ? b : c }", "function*g(){return(yield)?b:c}")]
+        [TestCase("function* g() { return (yield a) ? b : c }", "function*g(){return(yield a)?b:c}")]
+        [TestCase("function* g() { return a ? yield b : yield c }", "function*g(){return a?yield b:yield c}")]
+        public void YieldConditionKeepsParens(string source, string expected)
+        {
+            AssertMinified(source, expected);
+            AssertMinifiedReparses(source);
+        }
+
         [TestCase("var f = () => {}()")]
         [TestCase("window.foo = () => {}(() => {})()")]
         [TestCase("var f = async value => {}()")]
