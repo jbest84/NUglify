@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Diagnostics;
 using NUglify.Css;
 using NUglify.Tests.Css.Common;
 using NUnit.Framework;
@@ -345,6 +346,120 @@ body
     }
 }",
                 ".pagination{margin:0;padding:5px;li:not(.active){scale:.85}}");
+        }
+
+        [Test]
+        public void SassSourceDirectiveCommentDoesNotBacktrackCatastrophically()
+        {
+            // Warm up JIT
+            Uglify.Css("/* line 1, style.scss */ a{b:c}");
+
+            long Measure(string input)
+            {
+                var sw = Stopwatch.StartNew();
+                var result = Uglify.Css(input);
+                sw.Stop();
+                Assert.That(result.HasErrors, Is.False,
+                    () => "Uglify errors:\n" + string.Join("\n", result.Errors));
+                Assert.That(result.Code, Is.EqualTo("a{b:c}"));
+                return sw.ElapsedMilliseconds;
+            }
+
+            var t1000 = Measure("/* line 1," + new string(' ', 1000) + "x*/ a{b:c}");
+            var t2000 = Measure("/* line 1," + new string(' ', 2000) + "x*/ a{b:c}");
+            var t4000 = Measure("/* line 1," + new string(' ', 4000) + "x*/ a{b:c}");
+            var t20000 = Measure("/* line 1," + new string(' ', 20000) + "x*/ a{b:c}");
+            var tPathSpaces = Measure("/* line 1, a" + new string(' ', 20000) + "x*/ a{b:c}");
+            var tBlankPath = Measure("/* line 1," + new string(' ', 20000) + "*/ a{b:c}");
+            var tValidLarge = Measure("/* line 1, a" + new string(' ', 20000) + "*/ a{b:c}");
+            var tSourceBlock = Measure("/*/#SOURCE 1 1" + new string(' ', 20000) + "*x*/ a{b:c}");
+            var tSourceMultiline = Measure("/*/#SOURCE 1 1 a\n" + new string(' ', 20000) + "*x*/ a{b:c}");
+            var tSourceLine = Measure("///#SOURCE 1 1" + new string(' ', 20000) + "*\na{b:c}");
+
+            TestContext.Out.WriteLine(
+                $"N=1000: {t1000} ms, N=2000: {t2000} ms, N=4000: {t4000} ms, N=20000: {t20000} ms, " +
+                $"pathSpaces: {tPathSpaces} ms, blank: {tBlankPath} ms, validLarge: {tValidLarge} ms, " +
+                $"sourceBlock: {tSourceBlock} ms, sourceMultiline: {tSourceMultiline} ms, sourceLine: {tSourceLine} ms");
+
+            Assert.That(t4000, Is.LessThan(500));
+            Assert.That(t20000, Is.LessThan(500));
+            Assert.That(tPathSpaces, Is.LessThan(500));
+            Assert.That(tBlankPath, Is.LessThan(500));
+            Assert.That(tValidLarge, Is.LessThan(500));
+            Assert.That(tSourceBlock, Is.LessThan(500));
+            Assert.That(tSourceMultiline, Is.LessThan(500));
+            Assert.That(tSourceLine, Is.LessThan(500));
+        }
+
+        [Test]
+        public void SassAndSourceDirectivesPreserveContextSemantics()
+        {
+            // Valid SASS source directive updates error file and line context
+            var sassResult = Uglify.Css("/* line 42, styles/theme.scss */\nbody { color: #12345; }");
+            Assert.That(sassResult.HasErrors, Is.True);
+            Assert.That(sassResult.Errors[0].File, Is.EqualTo("styles/theme.scss"));
+            Assert.That(sassResult.Errors[0].StartLine, Is.EqualTo(42));
+
+            // SASS directive with extra whitespace and spaces inside path
+            var spacedPathResult = Uglify.Css("/*   line   17,   C:\\my folder\\app.scss   */\nbody { color: #12345; }");
+            Assert.That(spacedPathResult.HasErrors, Is.True);
+            Assert.That(spacedPathResult.Errors[0].File, Is.EqualTo(@"C:\my folder\app.scss"));
+            Assert.That(spacedPathResult.Errors[0].StartLine, Is.EqualTo(17));
+
+            // Single-character path
+            var singleCharResult = Uglify.Css("/* line 5, x */\nbody { color: #12345; }");
+            Assert.That(singleCharResult.HasErrors, Is.True);
+            Assert.That(singleCharResult.Errors[0].File, Is.EqualTo("x"));
+            Assert.That(singleCharResult.Errors[0].StartLine, Is.EqualTo(5));
+
+            // Invalid SASS directives must not alter context
+            foreach (var invalidComment in new[]
+            {
+                "/* line 42, styles/theme.scss*/",
+                "/* line 42,styles/theme.scss */",
+                "/* line 42, styles/*theme.scss */",
+                "/* line 42,    */",
+                "/* LINE 42, styles/theme.scss */",
+                "/* line 99999999999999999999, styles/theme.scss */"
+            })
+            {
+                var invalidResult = Uglify.Css(invalidComment + "\nbody { color: #12345; }");
+                Assert.That(invalidResult.HasErrors, Is.True, invalidComment);
+                Assert.That(invalidResult.Errors[0].File, Is.EqualTo("input"), invalidComment);
+                Assert.That(invalidResult.Errors[0].StartLine, Is.EqualTo(2), invalidComment);
+            }
+
+            // Invalid #SOURCE directives must not alter context
+            foreach (var invalidSource in new[]
+            {
+                "/*/#SOURCE 10 3 foo*bar.css */",
+                "/*/#SOURCE 10 3    */",
+                "///#SOURCE 10 3 foo*bar.css"
+            })
+            {
+                var invalidResult = Uglify.Css(invalidSource + "\nbody { color: #12345; }");
+                Assert.That(invalidResult.HasErrors, Is.True, invalidSource);
+                Assert.That(invalidResult.Errors[0].File, Is.EqualTo("input"), invalidSource);
+                Assert.That(invalidResult.Errors[0].StartLine, Is.EqualTo(2), invalidSource);
+            }
+
+            // Valid /*/#SOURCE ... */ block directive
+            var blockSource = Uglify.Css("/*/#SOURCE 10 3 foo/bar.css */\nbody { color: #12345; }");
+            Assert.That(blockSource.HasErrors, Is.True);
+            Assert.That(blockSource.Errors[0].File, Is.EqualTo("foo/bar.css"));
+            Assert.That(blockSource.Errors[0].StartLine, Is.EqualTo(10));
+
+            // Valid multiline /*/#SOURCE ... */ block directive
+            var multilineSource = Uglify.Css("/*/#SOURCE 12 1 foo/multi.css\nextra info */\nbody { color: #12345; }");
+            Assert.That(multilineSource.HasErrors, Is.True);
+            Assert.That(multilineSource.Errors[0].File, Is.EqualTo("foo/multi.css"));
+            Assert.That(multilineSource.Errors[0].StartLine, Is.EqualTo(12));
+
+            // Valid ///#SOURCE ... single-line directive
+            var lineSource = Uglify.Css("///#SOURCE 20 5 baz/qux.css\nbody { color: #12345; }");
+            Assert.That(lineSource.HasErrors, Is.True);
+            Assert.That(lineSource.Errors[0].File, Is.EqualTo("baz/qux.css"));
+            Assert.That(lineSource.Errors[0].StartLine, Is.EqualTo(20));
         }
 
         private void AssertMinified(string source, string expected)

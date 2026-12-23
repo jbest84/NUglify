@@ -15,6 +15,7 @@
 // limitations under the License.
 
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -59,10 +60,6 @@ namespace NUglify.Css
         static Regex s_leadingZeros = new Regex("^0*([0-9]+?)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         static Regex s_trailingZeros = new Regex("^([0-9]+?)0*$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        static Regex s_sourceDirective = new Regex(@"#SOURCE\s+(?<line>\d+)\s+(?<col>\d+)\s+(?<path>[^*\n\r\f]+)(\s*$|([\n\r\f][^*]*)?\s*\*/$)", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-        static Regex s_sassSourceDirective = new Regex(@"^/\*\s+line\s+(?<line>\d+),\s+(?<path>[^*]+)\s+\*/$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         public bool AllowEmbeddedAspNetBlocks { get; set; }
 
@@ -406,25 +403,20 @@ namespace NUglify.Css
                 token = new CssToken(TokenType.Comment, comment, m_context);
 
                 // see if this is a SASS-style source-directive comment
-                var match = s_sassSourceDirective.Match(comment);
-                if (match.Success)
+                if (TryParseSassSourceDirective(comment, out var line, out var path))
                 {
-                    int line;
-                    if (int.TryParse(match.Result("${line}"), out line))
+                    // if the next character is a line-break, then we want to subtract one
+                    // from the new context line so that we end up on the right position
+                    // after consuming that line-break next.
+                    if (m_currentChar == '\r' || m_currentChar == '\n' || m_currentChar == '\f')
                     {
-                        // if the next character is a line-break, then we want to subtract one
-                        // from the new context line so that we end up on the right position
-                        // after consuming that line-break next.
-                        if (m_currentChar == '\r' || m_currentChar == '\n' || m_currentChar == '\f')
-                        {
-                            --line;
-                        }
-
-                        this.OnContextChange(
-                            match.Result("${path}").Trim(),
-                            line,
-                            1);
+                        --line;
                     }
+
+                    this.OnContextChange(
+                        path,
+                        line,
+                        1);
                 }
             }
             else
@@ -470,23 +462,17 @@ namespace NUglify.Css
             if (string.Compare(comment, 4, "SOURCE", 0, 6, StringComparison.OrdinalIgnoreCase) == 0)
             {
                 // found our special comment: /*/#SOURCE line col path */
-                var match = s_sourceDirective.Match(comment);
-                if (match.Success)
+                if (TryParseSourceDirective(comment, out var line, out var column, out var path))
                 {
-                    int line, column;
-                    if (int.TryParse(match.Result("${line}"), out line)
-                        && int.TryParse(match.Result("${col}"), out column))
-                    {
-                        // we got a proper line, column, and non-blank path. 
-                        // if the next character is a line-break, eat it without advancing our line number
-                        EatOneLineBreak();
-                        
-                        // reset our context with the new line and column.
-                        this.OnContextChange(
-                            match.Result("${path}").Trim(),
-                            line,
-                            column);
-                    }
+                    // we got a proper line, column, and non-blank path. 
+                    // if the next character is a line-break, eat it without advancing our line number
+                    EatOneLineBreak();
+                    
+                    // reset our context with the new line and column.
+                    this.OnContextChange(
+                        path,
+                        line,
+                        column);
                 }
 
                 return true;
@@ -494,6 +480,231 @@ namespace NUglify.Css
 
             // not one of ours!
             return false;
+        }
+
+        /// <summary>
+        /// Parses a SASS-style source-directive comment (<c>/* line &lt;line&gt;, &lt;path&gt; */</c>) in linear time.
+        /// </summary>
+        static bool TryParseSassSourceDirective(string comment, out int line, out string path)
+        {
+            line = 0;
+            path = null;
+
+            // Minimum valid form: "/* line 1, a */" (length 15)
+            if (comment.Length < 15 ||
+                comment[0] != '/' || comment[1] != '*' ||
+                comment[comment.Length - 2] != '*' || comment[comment.Length - 1] != '/')
+            {
+                return false;
+            }
+
+            int index = 2;
+            int end = comment.Length - 2;
+
+            int wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            if (end - index < 4 || string.CompareOrdinal(comment, index, "line", 0, 4) != 0)
+            {
+                return false;
+            }
+            index += 4;
+
+            wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            int digitsStart = index;
+            while (index < end && comment[index] >= '0' && comment[index] <= '9')
+            {
+                index++;
+            }
+            if (index == digitsStart)
+            {
+                return false;
+            }
+            int digitsLength = index - digitsStart;
+
+            if (index >= end || comment[index] != ',')
+            {
+                return false;
+            }
+            index++;
+
+            wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            int trailingEnd = end;
+            while (trailingEnd > index && char.IsWhiteSpace(comment[trailingEnd - 1]))
+            {
+                trailingEnd--;
+            }
+            if (trailingEnd == end)
+            {
+                return false;
+            }
+
+            if (index >= trailingEnd || comment.IndexOf('*', index, trailingEnd - index) >= 0)
+            {
+                return false;
+            }
+
+            if (!int.TryParse(comment.Substring(digitsStart, digitsLength), NumberStyles.None, CultureInfo.InvariantCulture, out line))
+            {
+                return false;
+            }
+
+            path = comment.Substring(index, trailingEnd - index);
+            return true;
+        }
+
+        /// <summary>
+        /// Parses a #SOURCE preprocessing directive comment (<c>/*/#SOURCE &lt;line&gt; &lt;col&gt; &lt;path&gt; */</c>
+        /// or <c>///#SOURCE &lt;line&gt; &lt;col&gt; &lt;path&gt;</c>) in linear time.
+        /// </summary>
+        static bool TryParseSourceDirective(string comment, out int line, out int column, out string path)
+        {
+            line = 0;
+            column = 0;
+            path = null;
+
+            // Caller already verified prefix is "/*/#SOURCE" or "///#SOURCE" (length 10)
+            if (comment.Length < 10)
+            {
+                return false;
+            }
+
+            bool endsWithCommentClose = comment.Length >= 12 &&
+                comment[comment.Length - 2] == '*' &&
+                comment[comment.Length - 1] == '/';
+            int end = endsWithCommentClose ? comment.Length - 2 : comment.Length;
+
+            int index = 10;
+
+            int wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            int lineStart = index;
+            while (index < end && comment[index] >= '0' && comment[index] <= '9')
+            {
+                index++;
+            }
+            if (index == lineStart)
+            {
+                return false;
+            }
+            int lineLength = index - lineStart;
+
+            wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            int colStart = index;
+            while (index < end && comment[index] >= '0' && comment[index] <= '9')
+            {
+                index++;
+            }
+            if (index == colStart)
+            {
+                return false;
+            }
+            int colLength = index - colStart;
+
+            wsStart = index;
+            while (index < end && char.IsWhiteSpace(comment[index]))
+            {
+                index++;
+            }
+            if (index == wsStart)
+            {
+                return false;
+            }
+
+            int pathEnd = index;
+            while (pathEnd < end)
+            {
+                char ch = comment[pathEnd];
+                if (ch == '*' || ch == '\n' || ch == '\r' || ch == '\f')
+                {
+                    break;
+                }
+                pathEnd++;
+            }
+
+            if (endsWithCommentClose)
+            {
+                if (pathEnd < end)
+                {
+                    char delim = comment[pathEnd];
+                    if ((delim != '\n' && delim != '\r' && delim != '\f') ||
+                        comment.IndexOf('*', pathEnd + 1, end - (pathEnd + 1)) >= 0)
+                    {
+                        return false;
+                    }
+                }
+            }
+            else
+            {
+                for (int i = pathEnd; i < end; i++)
+                {
+                    if (!char.IsWhiteSpace(comment[i]))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            int trimmedEnd = pathEnd;
+            while (trimmedEnd > index && char.IsWhiteSpace(comment[trimmedEnd - 1]))
+            {
+                trimmedEnd--;
+            }
+            if (trimmedEnd == index)
+            {
+                return false;
+            }
+
+            if (!int.TryParse(comment.Substring(lineStart, lineLength), NumberStyles.None, CultureInfo.InvariantCulture, out line) ||
+                !int.TryParse(comment.Substring(colStart, colLength), NumberStyles.None, CultureInfo.InvariantCulture, out column))
+            {
+                return false;
+            }
+
+            path = comment.Substring(index, trimmedEnd - index);
+            return true;
         }
 
         CssToken ScanAspNetBlock()
