@@ -886,7 +886,9 @@ namespace NUglify.JavaScript.Visitors
                     MarkSegment(node, null, node.ExtendsContext);
                     SetContextOutputPosition(node.ExtendsContext);
 
-                    node.Heritage.Accept(this);
+                    // the heritage is a LeftHandSideExpression
+                    AcceptNodeWithParens(node.Heritage, node.Heritage.Precedence < OperatorPrecedence.FieldAccess
+                        && !(node.Heritage is ClassNode));
                 }
 
                 // if there are any elements, put the braces on new lines and indent
@@ -941,7 +943,7 @@ namespace NUglify.JavaScript.Visitors
             if (node.Initializer != null)
             {
                 Output('=');
-	            node.Initializer.Accept(this);
+	            AcceptNodeWithParens(node.Initializer, node.Initializer.Precedence == OperatorPrecedence.Comma);
             }
 
             // TODO: can we optimise not doing this when we dont need to?
@@ -1242,7 +1244,9 @@ namespace NUglify.JavaScript.Visitors
 
                 if (node.Condition != null)
                 {
-                    AcceptNodeWithParens(node.Condition, node.Condition.Precedence < OperatorPrecedence.LogicalOr);
+                    // yield has unary precedence here, but it can't be a conditional test without parens
+                    AcceptNodeWithParens(node.Condition, node.Condition.Precedence < OperatorPrecedence.LogicalOr
+                        || node.Condition is UnaryExpression { OperatorToken: JSToken.Yield });
                     SetContextOutputPosition(node.Context);
                 }
 
@@ -2428,7 +2432,7 @@ namespace NUglify.JavaScript.Visitors
 
                 if (node.Initializer != null)
                 {
-                    node.Initializer.Accept(this);
+                    AcceptNodeWithParens(node.Initializer, node.Initializer.Precedence == OperatorPrecedence.Comma);
                 }
             }
         }
