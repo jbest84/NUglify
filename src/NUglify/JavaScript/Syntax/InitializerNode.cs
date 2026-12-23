@@ -1,4 +1,4 @@
-﻿// Initializer.cs
+// Initializer.cs
 //
 // Copyright 2013 Microsoft Corporation
 //
@@ -33,7 +33,14 @@ namespace NUglify.JavaScript.Syntax
             get { return m_binding; }
             set
             {
-                ReplaceNode(ref m_binding, value);
+                if (m_binding != value)
+                {
+                    ReplaceNode(ref m_binding, value);
+                    if (Parent is Declaration declaration)
+                    {
+                        declaration.InvalidateDuplicateIndex();
+                    }
+                }
             }
         }
 
@@ -44,7 +51,15 @@ namespace NUglify.JavaScript.Syntax
             get { return m_initializer; }
             set
             {
-                ReplaceNode(ref m_initializer, value);
+                if (m_initializer != value)
+                {
+                    var hadInitializer = m_initializer != null;
+                    ReplaceNode(ref m_initializer, value);
+                    if (hadInitializer != (value != null) && Parent is Declaration declaration)
+                    {
+                        declaration.InvalidateDuplicateIndex();
+                    }
+                }
             }
         }
 

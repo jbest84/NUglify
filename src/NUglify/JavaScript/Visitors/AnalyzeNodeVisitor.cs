@@ -1,4 +1,4 @@
-﻿// AnalyzeNodeVisitor.cs
+// AnalyzeNodeVisitor.cs
 //
 // Copyright 2011 Microsoft Corporation
 //
@@ -4279,55 +4279,130 @@ namespace NUglify.JavaScript.Visitors
                 // first we want to weed out duplicates that don't have initializers
                 // var a=1, a=2 is okay, but var a, a=2 and var a=2, a should both be just var a=2, 
                 // and var a, a should just be var a
-                if (m_parser.Settings.IsModificationAllowed(TreeModifications.RemoveDuplicateVar))
+                if (m_parser.Settings.IsModificationAllowed(TreeModifications.RemoveDuplicateVar) && node.Count > 1)
                 {
-                    // first we want to weed out duplicates that don't have initializers
-                    // var a=1, a=2 is okay, but var a, a=2 and var a=2, a should both be just var a=2, 
-                    // and var a, a should just be var a
-                    // only do this for simple binding identifier; leave binding patterns alone
-                    int ndx = 0;
-                    while (ndx < node.Count)
-                    {
-                        var bindingIdentifier = node[ndx].Binding as BindingIdentifier;
-                        if (bindingIdentifier != null)
-                        {
-                            var thisName = bindingIdentifier.Name;
-
-                            // handle differently if we have an initializer or not
-                            if (node[ndx].Initializer != null)
-                            {
-                                // the current vardecl has an initializer, so we want to delete any other
-                                // simple binding identifier vardecls of the same name in the rest of the 
-                                // list with no initializer and move on to the next item afterwards
-                                DeleteNoInits(node, ++ndx, thisName);
-                            }
-                            else
-                            {
-                                // this vardecl has no initializer, so we can delete it if there is ANY
-                                // other vardecl with the same name (whether or not it has an initializer)
-                                if (VarDeclExists(node, ndx + 1, thisName))
-                                {
-                                    // don't increment the index; we just deleted the current item,
-                                    // so the next item just slid into this position
-                                    bindingIdentifier.VariableField.Declarations.Remove(bindingIdentifier);
-                                    node.RemoveAt(ndx);
-                                }
-                                else
-                                {
-                                    // nope -- it's the only one. Move on to the next
-                                    ++ndx;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            ++ndx;
-                        }
-                    }
+                    RemoveDuplicateVarDeclarations(node);
                 }
 
                 // recurse the analyze
                 base.Visit(node);
+            }
+        }
+
+        static void RemoveDuplicateVarDeclarations(VarDeclaration node)
+        {
+            // Small fast path avoids dictionary/set allocations for typical short var declarations.
+            if (node.Count <= 8)
+            {
+                int ndx = 0;
+                while (ndx < node.Count)
+                {
+                    var bindingIdentifier = node[ndx].Binding as BindingIdentifier;
+                    if (bindingIdentifier != null)
+                    {
+                        var thisName = bindingIdentifier.Name;
+
+                        // handle differently if we have an initializer or not
+                        if (node[ndx].Initializer != null)
+                        {
+                            // the current vardecl has an initializer, so we want to delete any other
+                            // simple binding identifier vardecls of the same name in the rest of the 
+                            // list with no initializer and move on to the next item afterwards
+                            DeleteNoInits(node, ++ndx, thisName);
+                        }
+                        else
+                        {
+                            // this vardecl has no initializer, so we can delete it if there is ANY
+                            // other vardecl with the same name (whether or not it has an initializer)
+                            if (VarDeclExists(node, ndx + 1, thisName))
+                            {
+                                // don't increment the index; we just deleted the current item,
+                                // so the next item just slid into this position
+                                bindingIdentifier.VariableField.Declarations.Remove(bindingIdentifier);
+                                node.RemoveAt(ndx);
+                            }
+                            else
+                            {
+                                // nope -- it's the only one. Move on to the next
+                                ++ndx;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ++ndx;
+                    }
+                }
+
+                return;
+            }
+
+            // O(N) pass for larger var declarations:
+            // Pass 1: record the last index at which each name is bound (directly or in a binding pattern).
+            var lastOccurrence = new Dictionary<string, int>(node.Count, StringComparer.Ordinal);
+            for (var ndx = 0; ndx < node.Count; ++ndx)
+            {
+                var varDecl = node[ndx];
+                if (varDecl.Binding is BindingIdentifier simpleBinding)
+                {
+                    if (simpleBinding.Name != null)
+                    {
+                        lastOccurrence[simpleBinding.Name] = ndx;
+                    }
+                }
+                else
+                {
+                    foreach (var bindingIdentifier in BindingsVisitor.Bindings(varDecl))
+                    {
+                        if (bindingIdentifier.Name != null)
+                        {
+                            lastOccurrence[bindingIdentifier.Name] = ndx;
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: drop uninitialized simple bindings that either follow an initialized simple binding
+            // of the same name or precede any later binding of the same name, compacting in-place.
+            var hasEarlierSimpleInit = new HashSet<string>(StringComparer.Ordinal);
+            var writeIndex = 0;
+            for (var readIndex = 0; readIndex < node.Count; ++readIndex)
+            {
+                var varDecl = node[readIndex];
+                var remove = false;
+                if (varDecl.Binding is BindingIdentifier bindingIdentifier && bindingIdentifier.Name != null)
+                {
+                    var thisName = bindingIdentifier.Name;
+                    if (varDecl.Initializer != null)
+                    {
+                        hasEarlierSimpleInit.Add(thisName);
+                    }
+                    else if (hasEarlierSimpleInit.Contains(thisName)
+                        || (lastOccurrence.TryGetValue(thisName, out var lastIndex) && lastIndex > readIndex))
+                    {
+                        remove = true;
+                        bindingIdentifier.VariableField.Declarations.Remove(bindingIdentifier);
+                    }
+                }
+
+                if (remove)
+                {
+                    node.UnlinkChildAt(readIndex);
+                }
+                else
+                {
+                    if (writeIndex != readIndex)
+                    {
+                        node.MoveChild(readIndex, writeIndex);
+                    }
+
+                    ++writeIndex;
+                }
+            }
+
+            if (writeIndex < node.Count)
+            {
+                node.Truncate(writeIndex);
             }
         }
 

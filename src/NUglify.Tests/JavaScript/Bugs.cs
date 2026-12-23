@@ -1639,6 +1639,171 @@ var second;
             Assert.That(Uglify.Js(source).HasErrors, Is.True);
         }
 
+        [Test]
+        public void ManyTopLevelVarDeclarationsScaleLinearly()
+        {
+            // Warm up JIT
+            Uglify.Js("var a0=1;var a1=1;");
+
+            string GenerateVars(int count)
+            {
+                var sb = new StringBuilder(count * 12);
+                for (var i = 0; i < count; i++)
+                {
+                    sb.Append("var a").Append(i).Append("=1;");
+                }
+                return sb.ToString();
+            }
+
+            long Measure(int count)
+            {
+                var source = GenerateVars(count);
+                var sw = Stopwatch.StartNew();
+                var result = Uglify.Js(source);
+                sw.Stop();
+                Assert.That(result.HasErrors, Is.False,
+                    () => "Uglify errors:\n" + string.Join("\n", result.Errors));
+                Assert.That(result.Code, Does.StartWith("var a0=1,a1=1,"));
+                Assert.That(result.Code, Does.EndWith($",a{count - 1}=1"));
+                return sw.ElapsedMilliseconds;
+            }
+
+            var t400 = Measure(400);
+            var t800 = Measure(800);
+            var t1600 = Measure(1600);
+            var t5000 = Measure(5000);
+
+            TestContext.Out.WriteLine($"400 vars: {t400} ms, 800 vars: {t800} ms, 1600 vars: {t1600} ms, 5000 vars: {t5000} ms");
+
+            Assert.That(t1600, Is.LessThan(1000),
+                $"Expected 1600 var declarations to minify quickly, but took {t1600} ms (400: {t400} ms, 800: {t800} ms)");
+            Assert.That(t5000, Is.LessThan(2000),
+                $"Expected 5000 var declarations to minify quickly, but took {t5000} ms");
+        }
+
+        [Test]
+        public void ManyDeclarationVariantsScaleLinearly()
+        {
+            // Warm up JIT
+            Uglify.Js("var a0=1;let b0=1;const c0=1;");
+
+            const int count = 2000;
+
+            void AssertFast(string label, string source, string expectedPrefix = null)
+            {
+                var sw = Stopwatch.StartNew();
+                var result = Uglify.Js(source);
+                sw.Stop();
+                TestContext.Out.WriteLine($"{label} ({source.Length} bytes): {sw.ElapsedMilliseconds} ms");
+                Assert.That(result.HasErrors, Is.False,
+                    () => $"{label} errors:\n" + string.Join("\n", result.Errors));
+                if (expectedPrefix != null)
+                {
+                    Assert.That(result.Code, Does.StartWith(expectedPrefix), label);
+                }
+                Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000),
+                    $"{label} took {sw.ElapsedMilliseconds} ms");
+            }
+
+            // 1. Single comma-separated var with initializers
+            var sb = new StringBuilder();
+            sb.Append("var ");
+            for (var i = 0; i < count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append('a').Append(i).Append("=1");
+            }
+            sb.Append(';');
+            AssertFast("Single var with initializers", sb.ToString(), "var a0=1,a1=1,");
+
+            // 2. Many uninitialized var statements
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("var a").Append(i).Append(';');
+            AssertFast("Uninitialized var statements", sb.ToString(), "var a0,a1,");
+
+            // 3. Many duplicate initialized var statements
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("var a=1;");
+            AssertFast("Duplicate initialized vars", sb.ToString(), "var a=1,a=1,");
+
+            // 4. Many let and const statements
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("let a").Append(i).Append("=1;");
+            AssertFast("Adjacent let statements", sb.ToString(), "let a0=1,a1=1,");
+
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("const a").Append(i).Append("=1;");
+            AssertFast("Adjacent const statements", sb.ToString(), "const a0=1,a1=1,");
+
+            // 5. Many export var statements
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("export var a").Append(i).Append("=1;");
+            AssertFast("Adjacent export var statements", sb.ToString(), "export var a0=1,a1=1,");
+
+            // 6. Non-adjacent var statements with initializers and without initializers (RelocateVar)
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("var a").Append(i).Append("=1;f();");
+            AssertFast("Non-adjacent initialized vars", sb.ToString(), "var a0=1,a1,");
+
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("var a").Append(i).Append(";f();");
+            AssertFast("Non-adjacent uninitialized vars", sb.ToString(), "var a0,a1,");
+
+            // 7. Many var declarations followed by for(var i=0;...) (InsertAt(0, existingVar))
+            sb.Clear();
+            for (var i = 0; i < count; i++) sb.Append("var a").Append(i).Append("=1;");
+            sb.Append("for(var i=0;i<10;i++)f(i);");
+            AssertFast("Vars merged into for-initializer", sb.ToString(), "for(var a0=1,a1=1,");
+
+            // 8. Many unused local vars inside a function (AnalyzeNonGlobalScope batch removal)
+            sb.Clear();
+            sb.Append("function f(){");
+            for (var i = 0; i < count; i++) sb.Append("var a").Append(i).Append("=1;");
+            sb.Append('}');
+            AssertFast("Unused local vars in function", sb.ToString(), "function f(){}");
+
+            // 9. Block scope with many let and var declarations (VarDeclaredName index + AutoRenameFields)
+            sb.Clear();
+            sb.Append("function f(){{");
+            for (var i = 0; i < count; i++) sb.Append("let l").Append(i).Append('=').Append(i).Append(';');
+            for (var i = 0; i < count; i++) sb.Append("var v").Append(i).Append('=').Append(i).Append(';');
+            sb.Append("use(l0,v0);}}");
+            AssertFast("Block scope with many let and var", sb.ToString());
+        }
+
+        [Test]
+        public void LargeVarDeclarationDuplicateHandlingPreservesSemantics()
+        {
+            // Exceed DuplicateIndexThreshold (>16) and RemoveDuplicateVar threshold (>8)
+            var prefix = new StringBuilder();
+            for (var i = 0; i < 20; i++)
+            {
+                prefix.Append("var p").Append(i).Append('=').Append(i).Append(';');
+            }
+
+            var expectedPrefix = new StringBuilder("var ");
+            for (var i = 0; i < 20; i++)
+            {
+                if (i > 0) expectedPrefix.Append(',');
+                expectedPrefix.Append('p').Append(i).Append('=').Append(i);
+            }
+
+            // Uninitialized before initialized -> drops uninitialized
+            AssertMinified(prefix + "var dup; var dup = 1; var dup;", expectedPrefix + ",dup=1");
+
+            // Multiple initializers preserved, trailing/leading uninitialized dropped
+            AssertMinified(prefix + "var dup; var dup = 1; var dup; var dup = 2; var dup;", expectedPrefix + ",dup=1,dup=2");
+
+            // Duplicate uninitialized collapses to one
+            AssertMinified(prefix + "var dup; var other = 5; var dup;", expectedPrefix + ",other=5,dup");
+
+            // Uninitialized before destructuring pattern binding same name -> uninitialized dropped
+            AssertMinified(prefix + "var dup; var { dup } = obj;", expectedPrefix + ",{dup}=obj");
+
+            // Uninitialized after destructuring pattern binding same name -> kept (matches existing behavior)
+            AssertMinified(prefix + "var { dup } = obj; var dup;", expectedPrefix + ",{dup}=obj,dup");
+        }
+
         private void AssertMinified(string source, string expected)
         {
             var result = Uglify.Js(source);
