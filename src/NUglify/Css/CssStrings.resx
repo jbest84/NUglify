@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <root>
   <!-- 
     Microsoft ResX Schema 
@@ -329,5 +329,8 @@
   </data>
   <data name="UnexpectedNestingSelector" xml:space="preserve">
     <value>Unexpected nesting selector '&amp;'; the nesting selector is not permitted in this position, found '{0}'</value>
+  </data>
+  <data name="NestingDepthExceeded" xml:space="preserve">
+    <value>Maximum CSS nesting depth ({0}) exceeded</value>
   </data>
 </root>

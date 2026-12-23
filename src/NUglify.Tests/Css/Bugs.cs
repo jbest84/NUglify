@@ -15,6 +15,7 @@
 // limitations under the License.
 
 using System.Diagnostics;
+using System.Linq;
 using NUglify.Css;
 using NUglify.Tests.Css.Common;
 using NUnit.Framework;
@@ -460,6 +461,74 @@ body
             Assert.That(lineSource.HasErrors, Is.True);
             Assert.That(lineSource.Errors[0].File, Is.EqualTo("baz/qux.css"));
             Assert.That(lineSource.Errors[0].StartLine, Is.EqualTo(20));
+        }
+
+        [Test]
+        public void DeeplyNestedCssFunctionsDoNotStackOverflow()
+        {
+            const int depth = 20000;
+            var cases = new[]
+            {
+                // Generic function calls (advisory PoC)
+                "a{b:" + string.Concat(Enumerable.Repeat("f(", depth)) + "1" + new string(')', depth) + "}",
+                // Larger generic function calls (N=100000)
+                "a{b:" + string.Concat(Enumerable.Repeat("f(", 100000)) + "1" + new string(')', 100000) + "}",
+                // Nested math functions
+                "a{b:" + string.Concat(Enumerable.Repeat("calc(", depth)) + "1px" + new string(')', depth) + "}",
+                // Nested parenthesized terms
+                "a{b:" + new string('(', depth) + "1" + new string(')', depth) + "}",
+                // Nested parenthesized sums inside calc()
+                "a{b:calc(" + new string('(', depth) + "1px" + new string(')', depth) + ")}",
+                // Nested selector pseudo-classes
+                string.Concat(Enumerable.Repeat(":is(", depth)) + "a" + new string(')', depth) + "{b:c}",
+                // Nested functional pseudo-classes via ParseExpression -> ParseSelector
+                string.Concat(Enumerable.Repeat(":nth-child(2n of ", depth)) + "a" + new string(')', depth) + "{b:c}",
+                // Nested CSS rules
+                "a{" + string.Concat(Enumerable.Repeat("&{", depth)) + "b:c" + new string('}', depth) + "}",
+                // Nested @media grouping at-rules
+                string.Concat(Enumerable.Repeat("@media all{", depth)) + "a{b:c}" + new string('}', depth),
+                // Nested @layer grouping at-rules
+                string.Concat(Enumerable.Repeat("@layer{", depth)) + "a{b:c}" + new string('}', depth),
+                // Nested @supports conditions
+                "@supports " + new string('(', depth) + "display:block" + new string(')', depth) + "{a{b:c}}",
+                // Nested @supports blocks
+                string.Concat(Enumerable.Repeat("@supports (display:block){", depth)) + "a{b:c}" + new string('}', depth),
+                // Nested progid expressions
+                "a{filter:" + string.Concat(Enumerable.Repeat("progid:a(x=", depth)) + "1" + new string(')', depth) + "}",
+            };
+
+            foreach (var css in cases)
+            {
+                var result = Uglify.Css(css);
+                Assert.That(result.HasErrors, Is.True);
+                Assert.That(result.Errors.Any(e => e.ErrorNumber == (int)CssErrorCode.NestingDepthExceeded), Is.True,
+                    () => "Expected NestingDepthExceeded error, got: " + string.Join("; ", result.Errors));
+            }
+        }
+
+        [Test]
+        public void ModerateCssNestingStillSucceedsAndParserRecoversAfterDepthError()
+        {
+            const int safeDepth = 100;
+            var nestedFunc = "a{b:" + string.Concat(Enumerable.Repeat("f(", safeDepth)) + "1" + new string(')', safeDepth) + "}";
+            AssertMinified(nestedFunc, nestedFunc);
+
+            var nestedCalc = "a{b:" + string.Concat(Enumerable.Repeat("calc(", 50)) + "1px" + new string(')', 50) + "}";
+            AssertMinified(nestedCalc, nestedCalc);
+
+            // Reusing the same CssParser instance after hitting max nesting depth must cleanly parse subsequent CSS
+            var parser = new CssParser();
+            var errors = new System.Collections.Generic.List<UglifyError>();
+            parser.CssError += (sender, args) => errors.Add(args.Error);
+
+            var tooDeep = "a{b:" + string.Concat(Enumerable.Repeat("f(", 500)) + "1" + new string(')', 500) + "}";
+            parser.Parse(tooDeep);
+            Assert.That(errors.Any(e => e.ErrorNumber == (int)CssErrorCode.NestingDepthExceeded), Is.True);
+
+            errors.Clear();
+            var recovered = parser.Parse("body { color: red; }");
+            Assert.That(errors, Is.Empty);
+            Assert.That(recovered, Is.EqualTo("body{color:#f00}"));
         }
 
         private void AssertMinified(string source, string expected)

@@ -90,5 +90,6 @@ namespace NUglify.Css
         PossibleCharsetError = 1069,
         UnexpectedFunction = 1070,
         UnexpectedNestingSelector = 1071,
+        NestingDepthExceeded = 1072,
     };
 }

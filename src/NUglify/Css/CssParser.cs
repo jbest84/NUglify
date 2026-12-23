@@ -18,6 +18,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using NUglify.Helpers;
@@ -50,6 +51,36 @@ namespace NUglify.Css
         bool m_allowNestedRulesInAtRuleBodies;
         bool m_allowNestingScopePrelude;
         int m_nestedSelectorDepth;
+        const int MaxNestingDepth = 256;
+        int m_nestingDepth;
+
+        sealed class CssNestingDepthExceededException : Exception
+        {
+        }
+
+        void EnterRecursiveConstruct()
+        {
+            if (++m_nestingDepth > MaxNestingDepth)
+            {
+                --m_nestingDepth;
+                throw new CssNestingDepthExceededException();
+            }
+
+            try
+            {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                --m_nestingDepth;
+                throw;
+            }
+        }
+
+        void ExitRecursiveConstruct()
+        {
+            --m_nestingDepth;
+        }
 
         int lineLength;
         bool m_noColorAbbreviation;
@@ -391,41 +422,63 @@ namespace NUglify.Css
                         m_builders = new Stack<StringBuilder>();
                         m_builders.Push(StringBuilderPool.Acquire(source.Length / 2));
 
+                        m_nestingDepth = 0;
+                        m_nestedSelectorDepth = 0;
+                        m_insideCalc = false;
+                        m_mathContainsVariable = false;
+                        m_mathMissingWhitespace = false;
+                        m_parsingCustomProperty = false;
+                        m_allowNestedRulesInAtRuleBodies = false;
+                        m_allowNestingScopePrelude = false;
+                        m_peekBuffer = null;
+                        indentLevel = 0;
+
                         // get the first token
                         NextToken();
 
-                        switch (Settings.CssType)
+                        try
                         {
-                            case CssType.FullStyleSheet:
-                                // parse a style sheet!
-                                ParseStylesheet();
-                                break;
+                            switch (Settings.CssType)
+                            {
+                                case CssType.FullStyleSheet:
+                                    // parse a style sheet!
+                                    ParseStylesheet();
+                                    break;
 
-                            case CssType.DeclarationList:
-                                SkipIfSpace();
-                                ParseBlockBody(false);
-                                break;
+                                case CssType.DeclarationList:
+                                    SkipIfSpace();
+                                    ParseBlockBody(false);
+                                    break;
 
-                            default:
-                                Debug.Fail("UNEXPECTED CSS TYPE");
-                                goto case CssType.FullStyleSheet;
+                                default:
+                                    Debug.Fail("UNEXPECTED CSS TYPE");
+                                    goto case CssType.FullStyleSheet;
+                            }
+
+                            if (!AtEof)
+                            {
+                                int errorNumber = (int)CssErrorCode.ExpectedEndOfFile;
+                                OnCssError(new UglifyError()
+                                    {
+                                        IsError = true,
+                                        Severity = 0,
+                                        Subcategory = UglifyError.GetSubcategory(0),
+                                        File = FileContext,
+                                        ErrorNumber = errorNumber,
+                                        ErrorCode = "CSS{0}".FormatInvariant(errorNumber & (0xffff)),
+                                        StartLine = m_currentToken.Context.Start.Line,
+                                        StartColumn = m_currentToken.Context.Start.Char,
+                                        Message = CssStrings.ExpectedEndOfFile,
+                                    });
+                            }
                         }
-
-                        if (!AtEof)
+                        catch (CssNestingDepthExceededException)
                         {
-                            int errorNumber = (int)CssErrorCode.ExpectedEndOfFile;
-                            OnCssError(new UglifyError()
-                                {
-                                    IsError = true,
-                                    Severity = 0,
-                                    Subcategory = UglifyError.GetSubcategory(0),
-                                    File = FileContext,
-                                    ErrorNumber = errorNumber,
-                                    ErrorCode = "CSS{0}".FormatInvariant(errorNumber & (0xffff)),
-                                    StartLine = m_currentToken.Context.Start.Line,
-                                    StartColumn = m_currentToken.Context.Start.Char,
-                                    Message = CssStrings.ExpectedEndOfFile,
-                                });
+                            ReportError(0, CssErrorCode.NestingDepthExceeded, MaxNestingDepth);
+                        }
+                        catch (InsufficientExecutionStackException)
+                        {
+                            ReportError(0, CssErrorCode.NestingDepthExceeded, MaxNestingDepth);
                         }
 
                         // get the crunched string and dump the string builder
@@ -895,6 +948,9 @@ namespace NUglify.Css
 
         Parsed ParseSupportsCondition(bool notOperatorAllowed, bool andOrOperatorsNeeded)
         {
+            EnterRecursiveConstruct();
+            try
+            {
             bool foundSupportsCondition = false;
             //more operators? no let parent finish ')'
             if (CurrentTokenType == TokenType.Character && andOrOperatorsNeeded)
@@ -986,6 +1042,11 @@ namespace NUglify.Css
             }
 
             return foundSupportsCondition ? Parsed.True : Parsed.False;
+            }
+            finally
+            {
+                ExitRecursiveConstruct();
+            }
         }
 
         Parsed ParseSupportsFeature()
@@ -1063,6 +1124,9 @@ namespace NUglify.Css
             Parsed parsed = Parsed.False;
             if (CurrentTokenType == TokenType.Supports)
             {
+                EnterRecursiveConstruct();
+                try
+                {
                 PushWaypoint();
                 NewLine();
                 AppendCurrent();
@@ -1157,6 +1221,11 @@ namespace NUglify.Css
                     }
                 }
                 PopWaypoint(keepDirective);
+                }
+                finally
+                {
+                    ExitRecursiveConstruct();
+                }
             }
             return parsed;
         }
@@ -1448,6 +1517,9 @@ namespace NUglify.Css
             Parsed parsed = Parsed.False;
             if (CurrentTokenType == TokenType.MediaSymbol)
             {
+                EnterRecursiveConstruct();
+                try
+                {
                 // push a waypoint. We're not going to want to output this @media directive
                 // if the rule collection is empty
                 var keepDirective = true;
@@ -1572,6 +1644,11 @@ namespace NUglify.Css
                 }
 
                 PopWaypoint(keepDirective);
+                }
+                finally
+                {
+                    ExitRecursiveConstruct();
+                }
             }
 
             return parsed;
@@ -1927,6 +2004,9 @@ namespace NUglify.Css
         // brace. Returns true when the directive should be kept (its body produced output).
         bool ParseGroupingAtRuleBlock()
         {
+            EnterRecursiveConstruct();
+            try
+            {
             if (Settings.BlocksStartOnSameLine == BlockStart.NewLine || Settings.BlocksStartOnSameLine == BlockStart.UseSource && m_encounteredNewLine)
             {
                 NewLine();
@@ -1983,6 +2063,11 @@ namespace NUglify.Css
             }
 
             return keepDirective;
+            }
+            finally
+            {
+                ExitRecursiveConstruct();
+            }
         }
 
         Parsed ParseAtRuleBodyRule()
@@ -2405,6 +2490,9 @@ namespace NUglify.Css
                 }
                 else
                 {
+                    EnterRecursiveConstruct();
+                    try
+                    {
                     var bodyParsed = ParseBlockBody(allowMargins, out var containedNestedRule);
                     if (CurrentTokenType == TokenType.Character && CurrentTokenText == "}")
                     {
@@ -2436,6 +2524,11 @@ namespace NUglify.Css
                         // shouldn't get here, but just in case.
                         ReportError(0, CssErrorCode.ExpectedClosingBrace, CurrentTokenText);
                         Debug.Fail("UNEXPECTED CODE");
+                    }
+                    }
+                    finally
+                    {
+                        ExitRecursiveConstruct();
                     }
                 }
             }
@@ -3980,6 +4073,9 @@ namespace NUglify.Css
                     case TokenType.Is:
                     case TokenType.Where:
                     case TokenType.Has:
+                        EnterRecursiveConstruct();
+                        try
+                        {
                         AppendCurrent();
                         SkipSpace();
 
@@ -4005,9 +4101,17 @@ namespace NUglify.Css
                         }
                         AppendCurrent();
                         NextToken();
+                        }
+                        finally
+                        {
+                            ExitRecursiveConstruct();
+                        }
                         break;
 
                     case TokenType.Function:
+                        EnterRecursiveConstruct();
+                        try
+                        {
                         AppendCurrent();
                         SkipSpace();
 
@@ -4032,6 +4136,11 @@ namespace NUglify.Css
                         }
                         AppendCurrent();
                         NextToken();
+                        }
+                        finally
+                        {
+                            ExitRecursiveConstruct();
+                        }
                         break;
 
                     default:
@@ -4587,6 +4696,9 @@ namespace NUglify.Css
                     }
                     else if (CurrentTokenText == "(")
                     {
+                        EnterRecursiveConstruct();
+                        try
+                        {
                         // the term starts with an opening paren.
                         // parse an expression followed by the close paren.
                         if (wasEmpty)
@@ -4658,6 +4770,11 @@ namespace NUglify.Css
                         {
                             ReportError(0, CssErrorCode.ExpectedClosingParenthesis, CurrentTokenText);
                         }
+                        }
+                        finally
+                        {
+                            ExitRecursiveConstruct();
+                        }
                     }
                     else if ( CurrentTokenText == "%")
                     {
@@ -4709,6 +4826,9 @@ namespace NUglify.Css
             Parsed parsed = Parsed.False;
             if (CurrentTokenType == TokenType.ProgId)
             {
+                EnterRecursiveConstruct();
+                try
+                {
                 ReportError(4, CssErrorCode.ProgIdIEOnly);
 
                 // set the state flag that tells us we should NOT abbreviate color
@@ -4770,6 +4890,11 @@ namespace NUglify.Css
                     ReportError(0, CssErrorCode.UnexpectedToken, CurrentTokenText);
                 }
                 parsed = Parsed.True;
+                }
+                finally
+                {
+                    ExitRecursiveConstruct();
+                }
             }
             return parsed;
         }
@@ -4793,6 +4918,7 @@ namespace NUglify.Css
             Parsed parsed = Parsed.False;
             if (CurrentTokenType == TokenType.Function)
             {
+                EnterRecursiveConstruct();
                 var functionText = GetRoot(CurrentTokenText);
                 var previousInsideCalc = m_insideCalc;
                 var previousMathContainsVariable = m_mathContainsVariable;
@@ -4889,6 +5015,7 @@ namespace NUglify.Css
                         m_mathContainsVariable = previousMathContainsVariable;
                         m_mathMissingWhitespace = previousMathMissingWhitespace;
                     }
+                    ExitRecursiveConstruct();
                 }
             }
             return parsed;
@@ -5468,6 +5595,9 @@ namespace NUglify.Css
                     // only open parenthesis allowed
                     if (CurrentTokenText == "(")
                     {
+                        EnterRecursiveConstruct();
+                        try
+                        {
                         // TODO: make sure there is whitespace before the ( if it would cause
                         // it to be the opening paren of a function token
 
@@ -5495,6 +5625,11 @@ namespace NUglify.Css
                             AppendCurrent();
                             SkipSpace();
                             parsed = Parsed.True;
+                        }
+                        }
+                        finally
+                        {
+                            ExitRecursiveConstruct();
                         }
                     }
                     break;
