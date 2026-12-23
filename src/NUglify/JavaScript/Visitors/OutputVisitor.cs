@@ -1,4 +1,4 @@
-﻿// OutputVisitor.cs
+// OutputVisitor.cs
 //
 // Copyright 2011 Microsoft Corporation
 //
@@ -843,6 +843,9 @@ namespace NUglify.JavaScript.Visitors
         {
             if (node != null)
             {
+                var isNoIn = m_noIn;
+                m_noIn = false;
+
                 var wrapInParens = m_startOfStatement && node.ClassType != ClassType.Declaration;
                 if (wrapInParens)
                 {
@@ -887,8 +890,10 @@ namespace NUglify.JavaScript.Visitors
                     SetContextOutputPosition(node.ExtendsContext);
 
                     // the heritage is a LeftHandSideExpression
-                    AcceptNodeWithParens(node.Heritage, node.Heritage.Precedence < OperatorPrecedence.FieldAccess
-                        && !(node.Heritage is ClassNode));
+                    var heritageNeedsParens = (node.Heritage.Precedence < OperatorPrecedence.FieldAccess
+                            && !(node.Heritage is ClassNode))
+                        || IsNegativeNumericConstant(node.Heritage);
+                    AcceptNodeWithParens(node.Heritage, heritageNeedsParens);
                 }
 
                 // if there are any elements, put the braces on new lines and indent
@@ -917,6 +922,8 @@ namespace NUglify.JavaScript.Visitors
                 {
                     OutputPossibleLineBreak(')');
                 }
+
+                m_noIn = isNoIn;
             }
         }
 
@@ -943,7 +950,7 @@ namespace NUglify.JavaScript.Visitors
             if (node.Initializer != null)
             {
                 Output('=');
-	            AcceptNodeWithParens(node.Initializer, node.Initializer.Precedence == OperatorPrecedence.Comma);
+                AcceptNodeWithParens(node.Initializer, node.Initializer.Precedence == OperatorPrecedence.Comma);
             }
 
             // TODO: can we optimise not doing this when we dont need to?
@@ -1715,10 +1722,10 @@ namespace NUglify.JavaScript.Visitors
                     Output("default");
 
                     // there should only be a single element in the list, and it should be
-                    // and assignment expression.
-                    if (node.Count > 0)
+                    // an assignment expression.
+                    if (node.Count > 0 && node[0] != null)
                     {
-                        node[0].Accept(this);
+                        AcceptNodeWithParens(node[0], node[0].Precedence == OperatorPrecedence.Comma);
                     }
                 }
                 else
@@ -4060,6 +4067,8 @@ namespace NUglify.JavaScript.Visitors
 
         void AcceptNodeWithParens(AstNode node, bool needsParens)
         {
+            var isNoIn = m_noIn;
+
             // if we need parentheses, add the opening
             if (needsParens)
             {
@@ -4077,10 +4086,24 @@ namespace NUglify.JavaScript.Visitors
 
             // if we need parentheses, add the closing and restore whatever noin state we had
             if (needsParens)
-	            Output(')');
+            {
+                Output(')');
+                m_noIn = isNoIn;
+            }
 
             // make SURE the start flag is reset
             m_startOfStatement = false;
+        }
+
+        static bool IsNegativeNumericConstant(AstNode node)
+        {
+            if (node is ConstantWrapper { IsNumericLiteral: true } constant && !constant.IsNaN)
+            {
+                var value = constant.ToNumber();
+                return value < 0 || (value == 0 && 1.0 / value < 0);
+            }
+
+            return false;
         }
 
         static bool CoalesceAndLogicalOperatorsNeedParens(JSToken parentToken, AstNode childNode)

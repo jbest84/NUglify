@@ -1637,9 +1637,14 @@ var second;
         [TestCase("var C = class extends (a, B) {};", "var C=class extends(a,B){}")]
         [TestCase("var C = class extends (() => {}) {};", "var C=class extends(()=>{}){}")]
         [TestCase("var C = class extends (-a) {};", "var C=class extends(-a){}")]
+        [TestCase("var C = class extends (-1) {};", "var C=class extends(-1){}")]
+        [TestCase("var C = class extends (1 - 2) {};", "var C=class extends(-1){}")]
+        [TestCase("var C = class extends (-0) {};", "var C=class extends(-0){}")]
+        [TestCase("var C = class extends (-Infinity) {};", "var C=class extends(-Infinity){}")]
         [TestCase("var C = class extends (a.b()) {};", "var C=class extends a.b(){}")]
         [TestCase("var C = class extends (new A) {};", "var C=class extends new A{}")]
         [TestCase("var C = class extends (class {}) {};", "var C=class extends class{}{}")]
+        [TestCase("for (class extends (a ? b : c) {}, (d in e); ; ) {}", "for(class extends(a?b:c){},(d in e);;);")]
         public void ClassHeritageKeepsRequiredParens(string source, string expected)
         {
             AssertMinified(source, expected);
@@ -1649,8 +1654,11 @@ var second;
         [TestCase("var C = class { y = (a, b) };", "var C=class{y=(a,b);}")]
         [TestCase("var C = class { static y = (a, b) };", "var C=class{static y=(a,b);}")]
         [TestCase("var C = class { #y = (a, b); m() { return this.#y } };", "var C=class{#y=(a,b);m(){return this.#y}}")]
+        [TestCase("for (class { y = (a, b) }, (d in e); ; ) {}", "for(class{y=(a,b);},(d in e);;);")]
         [TestCase("({ a = (b, c) } = d);", "({a=(b,c)}=d)")]
         [TestCase("var { a = (b, c) } = d;", "var{a=(b,c)}=d")]
+        [TestCase("var [a = (b, c)] = d;", "var[a=(b,c)]=d")]
+        [TestCase("export default (a, b);", "export default(a,b)")]
         public void CommaInitializerKeepsParens(string source, string expected)
         {
             AssertMinified(source, expected);
@@ -1659,6 +1667,7 @@ var second;
 
         [TestCase("function* g() { return (yield) ? b : c }", "function*g(){return(yield)?b:c}")]
         [TestCase("function* g() { return (yield a) ? b : c }", "function*g(){return(yield a)?b:c}")]
+        [TestCase("function* g() { return (yield* a) ? b : c }", "function*g(){return(yield*a)?b:c}")]
         [TestCase("function* g() { return a ? yield b : yield c }", "function*g(){return a?yield b:yield c}")]
         public void YieldConditionKeepsParens(string source, string expected)
         {

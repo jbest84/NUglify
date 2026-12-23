@@ -5,6 +5,7 @@
 - Fixed Regular Expression Denial of Service (ReDoS) in `CssScanner` SASS and `#SOURCE` directive comment parsing by replacing the backtracking regexes with single-pass linear parsers (GHSA-f9f9-x7c2-v569).
 - Fixed uncontrolled recursion (`StackOverflowException`) in `CssParser` on deeply nested functions, expressions, selectors, rules, and grouping at-rules, reporting `CssErrorCode.NestingDepthExceeded` (`CSS1072`) when the nesting limit is exceeded (GHSA-mhq9-xcjj-f2fg).
 - Fixed uncontrolled recursion (`StackOverflowException`) in `JSParser` on deeply nested expressions, statements, unary chains, and destructuring bindings, reporting `JSError.NestingDepthExceeded` (`JS1340`) when the nesting limit is exceeded (GHSA-2xjv-8xqc-fjh7).
+- Fixed JavaScript minification dropping required parentheses in `class extends` heritage expressions (including negative numeric literals), comma expressions in class field initializers, destructuring defaults, and `export default`, `yield` conditions in ternary expressions, and `in` expressions following class expressions in `for` initializers (#495).
 
 ## v1.24.1
 - Fixed JavaScript syntax validation, strict-mode handling, template escapes, scope resolution, and output preservation.
