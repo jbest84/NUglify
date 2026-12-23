@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.24.2
+- Fixed O(N^3) worst-case complexity when minifying large sequences of JavaScript `var`/`let`/`const`/`export` declarations (GHSA-xmgc-98m5-7vmj).
+- Fixed Regular Expression Denial of Service (ReDoS) in `CssScanner` SASS and `#SOURCE` directive comment parsing by replacing the backtracking regexes with single-pass linear parsers (GHSA-f9f9-x7c2-v569).
+- Fixed uncontrolled recursion (`StackOverflowException`) in `CssParser` on deeply nested functions, expressions, selectors, rules, and grouping at-rules, reporting `CssErrorCode.NestingDepthExceeded` (`CSS1072`) when the nesting limit is exceeded (GHSA-mhq9-xcjj-f2fg).
+- Fixed uncontrolled recursion (`StackOverflowException`) in `JSParser` on deeply nested expressions, statements, unary chains, and destructuring bindings, reporting `JSError.NestingDepthExceeded` (`JS1340`) when the nesting limit is exceeded (GHSA-2xjv-8xqc-fjh7).
+
 ## v1.24.1
 - Fixed JavaScript syntax validation, strict-mode handling, template escapes, scope resolution, and output preservation.
 - Fixed CSS error recovery, numeric and Unicode escapes, custom-property parsing, and comment/whitespace token boundaries.

@@ -1,5 +1,7 @@
-using System.IO;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
 using System.Text;
 using NUglify.Html;
 using NUglify.JavaScript;
@@ -1802,6 +1804,84 @@ var second;
 
             // Uninitialized after destructuring pattern binding same name -> kept (matches existing behavior)
             AssertMinified(prefix + "var { dup } = obj; var dup;", expectedPrefix + ",{dup}=obj,dup");
+        }
+
+        [Test]
+        public void DeeplyNestedJavaScriptDoesNotStackOverflow()
+        {
+            const int depth = 10000;
+            var cases = new[]
+            {
+                // Parenthesized expressions (advisory PoC)
+                new string('(', depth) + "1" + new string(')', depth),
+                // Larger parenthesized expressions (N=100000)
+                new string('(', 100000) + "1" + new string(')', 100000),
+                // Array literals
+                new string('[', depth) + "1" + new string(']', depth),
+                // Object literals
+                "(" + string.Concat(Enumerable.Repeat("{a:", depth)) + "1" + new string('}', depth) + ")",
+                // Nested functions
+                string.Concat(Enumerable.Repeat("function f(){", depth)) + "return 1" + new string('}', depth),
+                // Nested arrow functions
+                string.Concat(Enumerable.Repeat("()=>", depth)) + "1",
+                // Nested function calls
+                string.Concat(Enumerable.Repeat("f(", depth)) + "1" + new string(')', depth),
+                // Nested blocks
+                new string('{', depth) + "1" + new string('}', depth),
+                // Nested if statements
+                string.Concat(Enumerable.Repeat("if(a)", depth)) + "1;",
+                // Nested unary operators
+                new string('!', depth) + "1",
+                // Nested conditional expressions
+                string.Concat(Enumerable.Repeat("a?1:", depth)) + "2",
+                // Nested template literals
+                string.Concat(Enumerable.Repeat("`${", depth)) + "1" + string.Concat(Enumerable.Repeat("}`", depth)),
+                // Nested array destructuring binding
+                "let " + new string('[', depth) + "x" + new string(']', depth) + "=y;",
+                // Nested object destructuring binding
+                "let " + string.Concat(Enumerable.Repeat("{a:", depth)) + "x" + new string('}', depth) + "=y;",
+                // Nested class extends heritage
+                "var c=" + string.Concat(Enumerable.Repeat("class extends ", depth)) + "Object" + string.Concat(Enumerable.Repeat("{}", depth)) + ";",
+            };
+
+            foreach (var js in cases)
+            {
+                var result = Uglify.Js(js);
+                Assert.That(result.HasErrors, Is.True);
+                Assert.That(result.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True,
+                    () => "Expected NestingDepthExceeded error, got: " + string.Join("; ", result.Errors));
+            }
+
+            // Also verify Module, Expression, and EventHandler source modes
+            var deepParens = new string('(', depth) + "1" + new string(')', depth);
+            foreach (var mode in new[] { JavaScriptSourceMode.Module, JavaScriptSourceMode.Expression, JavaScriptSourceMode.EventHandler })
+            {
+                var result = Uglify.Js(deepParens, new CodeSettings { SourceMode = mode });
+                Assert.That(result.HasErrors, Is.True, mode.ToString());
+                Assert.That(result.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True, mode.ToString());
+            }
+        }
+
+        [Test]
+        public void ModerateJavaScriptNestingStillSucceedsAndParserRecoversAfterDepthError()
+        {
+            AssertMinified(new string('(', 50) + "1" + new string(')', 50), "1");
+            AssertMinified(new string('[', 50) + "1" + new string(']', 50), new string('[', 50) + "1" + new string(']', 50));
+
+            // Reusing the same JSParser instance after hitting max nesting depth must cleanly parse subsequent JS
+            var parser = new JSParser();
+            var errors = new List<UglifyError>();
+            parser.CompilerError += (sender, args) => errors.Add(args.Error);
+
+            var tooDeep = new string('(', 500) + "1" + new string(')', 500);
+            var failedBlock = parser.Parse(tooDeep);
+            Assert.That(failedBlock, Is.Null);
+            Assert.That(errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True);
+
+            errors.Clear();
+            var recoveredBlock = parser.Parse("var x = 1 + 2;");
+            Assert.That(recoveredBlock, Is.Not.Null);
+            Assert.That(errors, Is.Empty);
         }
 
         private void AssertMinified(string source, string expected)

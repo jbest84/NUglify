@@ -22,6 +22,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using NUglify.Helpers;
 using NUglify.JavaScript.Syntax;
 using NUglify.JavaScript.Visitors;
@@ -60,6 +61,37 @@ namespace NUglify.JavaScript
         private IList<SourceContext> m_importantComments;
 
         private Dictionary<string, LabelInfo> m_labelInfo;
+
+        private const int MaxNestingDepth = 256;
+        private int m_nestingDepth;
+
+        private sealed class JSNestingDepthExceededException : Exception
+        {
+        }
+
+        private void EnterRecursiveConstruct()
+        {
+            if (++m_nestingDepth > MaxNestingDepth)
+            {
+                --m_nestingDepth;
+                throw new JSNestingDepthExceededException();
+            }
+
+            try
+            {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                --m_nestingDepth;
+                throw;
+            }
+        }
+
+        private void ExitRecursiveConstruct()
+        {
+            --m_nestingDepth;
+        }
 
         #endregion
 
@@ -319,6 +351,7 @@ namespace NUglify.JavaScript
             m_newModule = true;
             m_isGeneratorContext = false;
             m_isAsyncContext = m_settings.SourceMode == JavaScriptSourceMode.Module;
+            m_nestingDepth = 0;
 
             var timePoints = m_timingPoints = new long[9];
             var timeIndex = timePoints.Length;
@@ -331,103 +364,116 @@ namespace NUglify.JavaScript
 
             BlockStatement scriptBlock = null;
             BlockStatement returnBlock = null;
-            switch (m_settings.SourceMode)
+            try
             {
-                case JavaScriptSourceMode.Program:
-                    // simply parse a block of statements.
-                    // however, when parsing this block, we mght determine it's really part of
-                    // a larger structure, and we could return a different block that we would need
-                    // to continue processing.
-                    scriptBlock = returnBlock = ParseStatements(new BlockStatement(CurrentPositionContext)
-                        {
-                            EnclosingScope = this.GlobalScope
-                        });
-                    break;
-
-                case JavaScriptSourceMode.Module:
-                    // an implicit module as referenced by an import statement.
-                    // create a root block with the global scope, add a module with its module body,
-                    // then parse the input as statements into the module body.
-                    returnBlock = scriptBlock = new BlockStatement(CurrentPositionContext)
-                        {
-                            EnclosingScope = this.GlobalScope
-                        };
-                    var module = new ModuleDeclaration(CurrentPositionContext)
-                        {
-                            IsImplicit = true,
-                            Body = new BlockStatement(CurrentPositionContext)
-                                {
-                                    IsModule = true
-                                }
-                        };
-                    scriptBlock.Append(module);
-
-                    // we just created an implicit ES6 module, so we are already parsing as ES6
-                    ParsedVersion = ScriptVersion.EcmaScript6;
-
-                    // we don't need to worry about this function returning a different block, because
-                    // we've already created the module structure.
-                    ParseStatements(module.Body);
-                    break;
-
-                case JavaScriptSourceMode.Expression:
-                    // create a block, get the first token, add in the parse of a single expression, 
-                    // and we'll go fron there.
-                    returnBlock = scriptBlock = new BlockStatement(CurrentPositionContext)
-                        {
-                            EnclosingScope = this.GlobalScope
-                        };
-                    try
-                    {
-                        var expr = ParseExpression();
-                        if (expr != null)
-                        {
-                            scriptBlock.Append(expr);
-                            scriptBlock.UpdateWith(expr.Context);
-                        }
-                    }
-                    catch (EndOfStreamException)
-                    {
-                        Debug.WriteLine("EOF");
-                    }
-                    break;
-
-                case JavaScriptSourceMode.EventHandler:
-                    // we're going to create the global block, add in a function expression with a single
-                    // parameter named "event", and then we're going to parse the input as the body of that
-                    // function expression. We're going to resolve the global block, but only return the body
-                    // of the function.
-                    scriptBlock = new BlockStatement(CurrentPositionContext)
-                        {
-                            EnclosingScope = this.GlobalScope
-                        };
-
-                    var parameters = new AstNodeList(CurrentPositionContext);
-                    parameters.Append(new ParameterDeclaration(CurrentPositionContext)
-                        {
-                            Binding = new BindingIdentifier(CurrentPositionContext)
+                switch (m_settings.SourceMode)
+                {
+                    case JavaScriptSourceMode.Program:
+                        // simply parse a block of statements.
+                        // however, when parsing this block, we mght determine it's really part of
+                        // a larger structure, and we could return a different block that we would need
+                        // to continue processing.
+                        scriptBlock = returnBlock = ParseStatements(new BlockStatement(CurrentPositionContext)
                             {
-                                Name = "event",
-                                RenameNotAllowed = true
-                            }
-                        });
+                                EnclosingScope = this.GlobalScope
+                            });
+                        break;
 
-                    var funcExpression = new FunctionObject(CurrentPositionContext)
+                    case JavaScriptSourceMode.Module:
+                        // an implicit module as referenced by an import statement.
+                        // create a root block with the global scope, add a module with its module body,
+                        // then parse the input as statements into the module body.
+                        returnBlock = scriptBlock = new BlockStatement(CurrentPositionContext)
+                            {
+                                EnclosingScope = this.GlobalScope
+                            };
+                        var module = new ModuleDeclaration(CurrentPositionContext)
+                            {
+                                IsImplicit = true,
+                                Body = new BlockStatement(CurrentPositionContext)
+                                    {
+                                        IsModule = true
+                                    }
+                            };
+                        scriptBlock.Append(module);
+
+                        // we just created an implicit ES6 module, so we are already parsing as ES6
+                        ParsedVersion = ScriptVersion.EcmaScript6;
+
+                        // we don't need to worry about this function returning a different block, because
+                        // we've already created the module structure.
+                        ParseStatements(module.Body);
+                        break;
+
+                    case JavaScriptSourceMode.Expression:
+                        // create a block, get the first token, add in the parse of a single expression, 
+                        // and we'll go fron there.
+                        returnBlock = scriptBlock = new BlockStatement(CurrentPositionContext)
+                            {
+                                EnclosingScope = this.GlobalScope
+                            };
+                        try
                         {
-                            FunctionType = FunctionType.Expression,
-                            ParameterDeclarations = parameters,
-                            Body = new BlockStatement(CurrentPositionContext)
-                        };
-                    scriptBlock.Append(funcExpression);
-                    ParseFunctionBody(funcExpression.Body);
+                            var expr = ParseExpression();
+                            if (expr != null)
+                            {
+                                scriptBlock.Append(expr);
+                                scriptBlock.UpdateWith(expr.Context);
+                            }
+                        }
+                        catch (EndOfStreamException)
+                        {
+                            Debug.WriteLine("EOF");
+                        }
+                        break;
 
-                    // but we ONLY want to return the body
-                    returnBlock = funcExpression.Body;
-                    break;
+                    case JavaScriptSourceMode.EventHandler:
+                        // we're going to create the global block, add in a function expression with a single
+                        // parameter named "event", and then we're going to parse the input as the body of that
+                        // function expression. We're going to resolve the global block, but only return the body
+                        // of the function.
+                        scriptBlock = new BlockStatement(CurrentPositionContext)
+                            {
+                                EnclosingScope = this.GlobalScope
+                            };
 
-                default:
-                    Debug.Fail("Unexpected source mode enumeration");
-                    return null;
+                        var parameters = new AstNodeList(CurrentPositionContext);
+                        parameters.Append(new ParameterDeclaration(CurrentPositionContext)
+                            {
+                                Binding = new BindingIdentifier(CurrentPositionContext)
+                                {
+                                    Name = "event",
+                                    RenameNotAllowed = true
+                                }
+                            });
+
+                        var funcExpression = new FunctionObject(CurrentPositionContext)
+                            {
+                                FunctionType = FunctionType.Expression,
+                                ParameterDeclarations = parameters,
+                                Body = new BlockStatement(CurrentPositionContext)
+                            };
+                        scriptBlock.Append(funcExpression);
+                        ParseFunctionBody(funcExpression.Body);
+
+                        // but we ONLY want to return the body
+                        returnBlock = funcExpression.Body;
+                        break;
+
+                    default:
+                        Debug.Fail("Unexpected source mode enumeration");
+                        return null;
+                }
+            }
+            catch (JSNestingDepthExceededException)
+            {
+                ReportError(JSError.NestingDepthExceeded, forceToError: true);
+                return null;
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                ReportError(JSError.NestingDepthExceeded, forceToError: true);
+                return null;
             }
 
             timePoints[--timeIndex] = stopWatch.ElapsedTicks;
@@ -742,6 +788,9 @@ namespace NUglify.JavaScript
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Maintainability", "CA1502:AvoidExcessiveComplexity")]
         private AstNode ParseStatement(bool fSourceElement, bool skipImportantComment = false)
         {
+            EnterRecursiveConstruct();
+            try
+            {
             AstNode statement = null;
 
             // if we want to skip important comments, now is a good time to clear anything we may 
@@ -907,6 +956,11 @@ namespace NUglify.JavaScript
             }
 
             return statement;
+            }
+            finally
+            {
+                ExitRecursiveConstruct();
+            }
         }
 
         private AstNode ParseExpressionStatement(bool fSourceElement)
@@ -1445,13 +1499,29 @@ namespace NUglify.JavaScript
             }
             else if (m_currentToken.Is(JSToken.LeftBracket))
             {
-                ParsedVersion = ScriptVersion.EcmaScript6;
-                binding = ParseArrayLiteral(true);
+                EnterRecursiveConstruct();
+                try
+                {
+                    ParsedVersion = ScriptVersion.EcmaScript6;
+                    binding = ParseArrayLiteral(true);
+                }
+                finally
+                {
+                    ExitRecursiveConstruct();
+                }
             }
             else if (m_currentToken.Is(JSToken.LeftCurly))
             {
-                ParsedVersion = ScriptVersion.EcmaScript6;
-                binding = ParseObjectLiteral(true);
+                EnterRecursiveConstruct();
+                try
+                {
+                    ParsedVersion = ScriptVersion.EcmaScript6;
+                    binding = ParseObjectLiteral(true);
+                }
+                finally
+                {
+                    ExitRecursiveConstruct();
+                }
             }
             else
             {
@@ -3593,9 +3663,17 @@ namespace NUglify.JavaScript
         //---------------------------------------------------------------------------------------
         private AstNode ParseExpression(bool single = false, JSToken inToken = JSToken.None, bool allowTrailingComma = false)
         {
-            bool bAssign;
-            AstNode lhs = ParseUnaryExpression(out bAssign, false);
-            return ParseExpression(lhs, single, bAssign, inToken, allowTrailingComma);
+            EnterRecursiveConstruct();
+            try
+            {
+                bool bAssign;
+                AstNode lhs = ParseUnaryExpression(out bAssign, false);
+                return ParseExpression(lhs, single, bAssign, inToken, allowTrailingComma);
+            }
+            finally
+            {
+                ExitRecursiveConstruct();
+            }
         }
 
         private AstNode ParseExpression(AstNode leftHandSide, bool single, bool bCanAssign, JSToken inToken, bool allowTrailingComma = false)
@@ -3826,6 +3904,19 @@ namespace NUglify.JavaScript
         //    '!' UnaryExpression
         //
         //---------------------------------------------------------------------------------------
+        private AstNode ParseNestedUnaryExpression(out bool isLeftHandSideExpr)
+        {
+            EnterRecursiveConstruct();
+            try
+            {
+                return ParseUnaryExpression(out isLeftHandSideExpr, false);
+            }
+            finally
+            {
+                ExitRecursiveConstruct();
+            }
+        }
+
         private AstNode ParseUnaryExpression(out bool isLeftHandSideExpr, bool isMinus)
         {
             isLeftHandSideExpr = false;
@@ -3858,7 +3949,7 @@ namespace NUglify.JavaScript
                     // normal unary operators all follow the same pattern
                     exprCtx = m_currentToken.Clone();
                     GetNextToken();
-                    expr = ParseUnaryExpression(out dummy, false);
+                    expr = ParseNestedUnaryExpression(out dummy);
                     if ((opToken == JSToken.Increment || opToken == JSToken.Decrement)
                         && !IsAssignmentTarget(expr))
                     {
@@ -3921,7 +4012,7 @@ namespace NUglify.JavaScript
                             {
                                 // we have /*@cc_on!@*/
                                 GetNextToken();
-                                expr = ParseUnaryExpression(out dummy, false);
+                                expr = ParseNestedUnaryExpression(out dummy);
                                 exprCtx.UpdateWith(expr.Context);
 
                                 var unary = new UnaryExpression(exprCtx)
@@ -3957,7 +4048,7 @@ namespace NUglify.JavaScript
                         {
                             // we have /*@!@*/
                             GetNextToken();
-                            expr = ParseUnaryExpression(out dummy, false);
+                            expr = ParseNestedUnaryExpression(out dummy);
                             exprCtx.UpdateWith(expr.Context);
 
                             var unary = new UnaryExpression(exprCtx)

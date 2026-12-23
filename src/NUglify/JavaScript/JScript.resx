@@ -477,4 +477,7 @@
   <data name="LowSurrogate" xml:space="preserve">
     <value>Low-surrogate pair value not following a high-surrogate value</value>
   </data>
+  <data name="NestingDepthExceeded" xml:space="preserve">
+    <value>Maximum nesting depth exceeded</value>
+  </data>
 </root>
