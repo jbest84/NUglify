@@ -4341,6 +4341,10 @@ namespace NUglify.Css
                 finally
                 {
                     m_parsingCustomProperty = false;
+
+                    // only the value of this declaration may be reduced, not a "none"
+                    // in an at-rule prelude that follows it, e.g. @media (hover:none)
+                    parsingNoneReducibleProperty = false;
                 }
             }
             return parsed;
