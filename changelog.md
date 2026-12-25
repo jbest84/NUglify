@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.24.3
+- Fixed CSS minification rewriting `none` to `0` in `@media` queries (e.g. `(hover: none)`, `(pointer: none)`, `(forced-colors: none)`) following a `border*` or `outline` declaration, restricted `none` to `0` reduction to single-term shorthand values, and ensured declaration-scoped parser flags are reset across early returns, errors, and reused `CssParser` instances (#497).
+
+
 ## v1.24.2
 - Fixed O(N^3) worst-case complexity when minifying large sequences of JavaScript `var`/`let`/`const`/`export` declarations (GHSA-xmgc-98m5-7vmj).
 - Fixed Regular Expression Denial of Service (ReDoS) in `CssScanner` SASS and `#SOURCE` directive comment parsing by replacing the backtracking regexes with single-pass linear parsers (GHSA-f9f9-x7c2-v569).
