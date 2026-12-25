@@ -187,9 +187,90 @@ body
         [TestCase("a{border:1px solid red}@media (hover:none) and (pointer:none){a{margin:0}}", "a{border:1px solid #f00}@media(hover:none) and (pointer:none){a{margin:0}}")]
         [TestCase("a{border:none!important}@media (forced-colors:none){a{border:none}}", "a{border:0!important}@media(forced-colors:none){a{border:0}}")]
         [TestCase("a{border:none;@media (hover:none){outline:none}}", "a{border:0;@media(hover:none){outline:0}}")]
+        [TestCase("a{border-bottom:1px solid #eee}@media (hover:none){a{margin:0}}", "a{border-bottom:1px solid #eee}@media(hover:none){a{margin:0}}")]
+        [TestCase("a{border-top:none}@media (hover:NONE){a{margin:0}}", "a{border-top:0}@media(hover:NONE){a{margin:0}}")]
+        [TestCase("@supports (border:none){@media (hover:none){a{margin:0}}}", "@supports(border:0){@media(hover:none){a{margin:0}}}")]
+        [TestCase("a{@media (hover:hover){outline:none}@media (hover:none){margin:0}}", "a{@media(hover:hover){outline:0}@media(hover:none){margin:0}}")]
         public void NoneInMediaQueryIsKeptAfterBorderOrOutline(string source, string expected)
         {
             AssertMinified(source, expected);
+        }
+
+        [TestCase("a{border:none 1px}", "a{border:none 1px}")]
+        [TestCase("a{border:none 0}", "a{border:none 0}")]
+        [TestCase("a{border:none 0px}", "a{border:none 0}")]
+        [TestCase("a{border:none medium}", "a{border:none medium}")]
+        [TestCase("a{border:none red}", "a{border:none #f00}")]
+        [TestCase("a{outline:none 2px}", "a{outline:none 2px}")]
+        [TestCase("@supports (border:none 1px){a{margin:0}}", "@supports(border:none 1px){a{margin:0}}")]
+        [TestCase("@supports (border:none){a{margin:0}}", "@supports(border:0){a{margin:0}}")]
+        [TestCase("a{border:none !important}", "a{border:0!important}")]
+        [TestCase("a{border:none /*! keep */}", "a{border:0\n/*! keep */\n}")]
+        public void NoneIsOnlyReducedWhenSoleValueTerm(string source, string expected)
+        {
+            AssertMinified(source, expected);
+        }
+
+        [Test]
+        public void NoneReductionInDeclarationListRespectsSoleTerm()
+        {
+            var settings = new CssSettings { CssType = CssType.DeclarationList };
+            var sole = Uglify.Css("border: none", settings);
+            Assert.That(sole.HasErrors, Is.False);
+            Assert.That(sole.Code, Is.EqualTo("border:0"));
+
+            var multi = Uglify.Css("border: none 1px", settings);
+            Assert.That(multi.HasErrors, Is.False);
+            Assert.That(multi.Code, Is.EqualTo("border:none 1px"));
+        }
+
+        [Test]
+        public void DeclarationFlagsAreResetAfterEarlyReturnOrError()
+        {
+            // Malformed border declaration must still clear parsingNoneReducibleProperty
+            var badBorder = Uglify.Css("a{border:;}@media (hover:none){a{margin:0}}");
+            Assert.That(badBorder.HasErrors, Is.True);
+            Assert.That(badBorder.Code, Is.EqualTo("a{}@media(hover:none){a{margin:0}}"));
+
+            // Valueless custom property must still reset parsingZeroReducibleProperty
+            AssertMinified("a{--x:;}@media (min-width:0px){a{margin:0}}", "a{--x:}@media(min-width:0){a{margin:0}}");
+
+            // Malformed flex declaration must still reset parsingZeroReducibleProperty
+            var badFlex = Uglify.Css("a{flex:;}@media (min-width:0px){a{margin:0}}");
+            Assert.That(badFlex.HasErrors, Is.True);
+            Assert.That(badFlex.Code, Is.EqualTo("a{}@media(min-width:0){a{margin:0}}"));
+
+            // Custom property trailing value after bang must keep zero units
+            var customBang = Uglify.Css("a{--x:0px !ie 0px}");
+            Assert.That(customBang.Code, Is.EqualTo("a{--x:0px!ie 0px}"));
+        }
+
+        [Test]
+        public void ReusedCssParserResetsDeclarationFlagsAcrossParses()
+        {
+            var parser = new CssParser();
+            var errors = new System.Collections.Generic.List<UglifyError>();
+            parser.CssError += (sender, args) => errors.Add(args.Error);
+
+            // parsingNoneReducibleProperty must not leak across Parse() calls
+            Assert.That(parser.Parse("a{border:none}"), Is.EqualTo("a{border:0}"));
+            Assert.That(parser.Parse("@media (hover:none){a{margin:0}}"), Is.EqualTo("@media(hover:none){a{margin:0}}"));
+            Assert.That(parser.Parse("@import url(a.css) (hover:none);"), Is.EqualTo("@import url(a.css)(hover:none);"));
+            Assert.That(errors, Is.Empty);
+
+            // parsingZeroReducibleProperty must not leak across Parse() calls after valueless custom property
+            Assert.That(parser.Parse("a{--x:}"), Is.EqualTo("a{--x:}"));
+            Assert.That(parser.Parse("@media (min-width:0px){a{margin:0}}"), Is.EqualTo("@media(min-width:0){a{margin:0}}"));
+            Assert.That(errors, Is.Empty);
+
+            // m_parsingColorValue must not leak across Parse() calls after a depth-exceeded exception
+            var deepColor = "a{color:" + string.Concat(Enumerable.Repeat("f(", 500)) + "1" + new string(')', 500) + "}";
+            parser.Parse(deepColor);
+            Assert.That(errors.Any(e => e.ErrorNumber == (int)CssErrorCode.NestingDepthExceeded), Is.True);
+
+            errors.Clear();
+            Assert.That(parser.Parse("a{animation-name:red}"), Is.EqualTo("a{animation-name:red}"));
+            Assert.That(errors, Is.Empty);
         }
 
         [Test]

@@ -308,6 +308,30 @@ namespace NUglify.Css
 	               || propertyName.Equals("border-bottom", StringComparison.OrdinalIgnoreCase)
 	               || propertyName.Equals("outline", StringComparison.OrdinalIgnoreCase);
         }
+
+        bool CanReduceNoneToZero()
+        {
+            if (!parsingNoneReducibleProperty
+                || CurrentTokenType != TokenType.Identifier
+                || !string.Equals(CurrentTokenText, "none", StringComparison.OrdinalIgnoreCase)
+                || m_lastOutputString != ":")
+            {
+                return false;
+            }
+
+            // Only reduce "none" to "0" when it is the sole value term of the declaration
+            // (not followed by additional value tokens such as "border: none 1px" or "border: none red").
+            var next = PeekSignificantTokens(1);
+            if (next.Count == 0)
+                return true;
+
+            var token = next[0];
+            if (token.TokenType == TokenType.ImportantSymbol)
+                return true;
+
+            return token.TokenType == TokenType.Character
+                && (token.Text == ";" || token.Text == "}" || token.Text == ")" || token.Text == "!");
+        }
         #endregion
 
         #region Sharepoint replacement comment regex
@@ -428,6 +452,9 @@ namespace NUglify.Css
                         m_mathContainsVariable = false;
                         m_mathMissingWhitespace = false;
                         m_parsingCustomProperty = false;
+                        m_parsingColorValue = false;
+                        parsingZeroReducibleProperty = true;
+                        parsingNoneReducibleProperty = false;
                         m_allowNestedRulesInAtRuleBodies = false;
                         m_allowNestingScopePrelude = false;
                         m_peekBuffer = null;
@@ -4328,8 +4355,6 @@ namespace NUglify.Css
                             SkipToEndOfDeclaration();
                             return Parsed.True;
                         }
-
-                        parsingZeroReducibleProperty = true;
                     }
 
                     // optional
@@ -4341,6 +4366,8 @@ namespace NUglify.Css
                 finally
                 {
                     m_parsingCustomProperty = false;
+                    m_parsingColorValue = false;
+                    parsingZeroReducibleProperty = true;
 
                     // only the value of this declaration may be reduced, not a "none"
                     // in an at-rule prelude that follows it, e.g. @media (hover:none)
@@ -4577,7 +4604,7 @@ namespace NUglify.Css
                         wasEmpty = false;
                     }
 
-                    if (parsingNoneReducibleProperty && CurrentTokenText.ToLowerInvariant() == "none" && m_lastOutputString == ":")
+                    if (CanReduceNoneToZero())
 	                    Append('0');
                     else
 	                    AppendCurrent();
