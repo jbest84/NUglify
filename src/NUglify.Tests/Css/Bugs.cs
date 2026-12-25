@@ -183,6 +183,15 @@ body
         }
 
 
+        [TestCase("a{outline:none}@media (hover:none){a{margin:0}}", "a{outline:0}@media(hover:none){a{margin:0}}")]
+        [TestCase("a{border:1px solid red}@media (hover:none) and (pointer:none){a{margin:0}}", "a{border:1px solid #f00}@media(hover:none) and (pointer:none){a{margin:0}}")]
+        [TestCase("a{border:none!important}@media (forced-colors:none){a{border:none}}", "a{border:0!important}@media(forced-colors:none){a{border:0}}")]
+        [TestCase("a{border:none;@media (hover:none){outline:none}}", "a{border:0;@media(hover:none){outline:0}}")]
+        public void NoneInMediaQueryIsKeptAfterBorderOrOutline(string source, string expected)
+        {
+            AssertMinified(source, expected);
+        }
+
         [Test]
         public void Bug366()
         {
