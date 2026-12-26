@@ -325,7 +325,7 @@ namespace NUglify.JavaScript.Syntax
                     bindingLiteral.Elements = new AstNodeList(arrayLiteral.Elements.Context);
                     foreach (var item in arrayLiteral.Elements)
                     {
-                        bindingLiteral.Elements.Append(ConvertToBinding(item));
+                        bindingLiteral.Elements.Append(ConvertToBindingElement(item));
                     }
                 }
             }
@@ -365,12 +365,35 @@ namespace NUglify.JavaScript.Syntax
                 newProperty = new ObjectLiteralProperty(objectProperty.Context)
                 {
                     Name = ConvertToBindingObjectName(objectProperty.Name),
-                    Value = ConvertToBinding(objectProperty.Value),
+                    Value = ConvertToBindingElement(objectProperty.Value),
                     TerminatingContext = objectProperty.TerminatingContext
                 };
             }
 
             return newProperty;
+        }
+
+        static AstNode ConvertToBindingElement(AstNode node)
+        {
+            // an array element or a property value can have a default, which was parsed as an assignment:
+            // ([a=1])=>a or ({a:b=1})=>b
+            if (node is BinaryExpression assignment && assignment.OperatorToken == JSToken.Assign)
+            {
+                var binding = ConvertToBinding(assignment.Operand1);
+                if (binding == null)
+                {
+                    return null;
+                }
+
+                return new InitializerNode(assignment.Context)
+                {
+                    Binding = binding,
+                    AssignContext = assignment.OperatorContext,
+                    Initializer = assignment.Operand2
+                };
+            }
+
+            return ConvertToBinding(node);
         }
 
         static ObjectLiteralField ConvertToBindingObjectName(ObjectLiteralField objectName)
