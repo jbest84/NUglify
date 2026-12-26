@@ -113,6 +113,22 @@ namespace NUglify.Tests.JavaScript
             Assert.That(result.HasErrors, Is.True, "Malformed exports must report syntax errors without triggering a Debug assertion.");
         }
 
+        // the reordering of var statements must not pull an exported var out of its export statement
+        [TestCase("export var a=1;var b=2;log(b);b=3;log(b)", "export var a=1;var n=2;log(n);n=3;log(n)")]
+        [TestCase("var b=foo();log(b);export var a=b;var c=foo();log(c)", "var n=foo(),t;log(n);export var a=n;t=foo();log(t)")]
+        [TestCase("export var a,b;var c=foo();a=c;b=c", "export var a,b;var n=foo();a=n;b=n")]
+        [TestCase("export var a=1;log(a);export var b=2", "export var a=1;log(a);export var b=2")]
+        [TestCase("export var{a,b:[c]}=foo();var d=foo();log(d,d)", "export var{a,b:[c]}=foo();var n=foo();log(n,n)")]
+        [TestCase("export var a=0;for(var i=0;i<2;i++)a+=i", "export var a=0;for(var n=0;n<2;n++)a+=n")]
+        [TestCase("a=1;log(a);export var a;for(var k in foo)a=k", "a=1;log(a);export var a;for(var n in foo)a=n")]
+        [TestCase("export var a=1;log(a);var b=foo();log(b,b);var c=foo();log(c,c)", "var n,t;export var a=1;log(a);n=foo();log(n,n);t=foo();log(t,t)")]
+        public void ExportedVarsAreNotMoved(string source, string expected)
+        {
+            var result = Uglify.Js(source, new CodeSettings { SourceMode = JavaScriptSourceMode.Module });
+            Assert.That(result.HasErrors, Is.False, () => string.Join("\n", result.Errors));
+            Assert.That(result.Code, Is.EqualTo(expected));
+        }
+
         [Test]
         public void ImportAssign()
         {
