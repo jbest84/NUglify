@@ -1132,7 +1132,9 @@ namespace NUglify.JavaScript.Visitors
                 // and if we are inside a conditional-compilation comment level, then don't move them
                 // either.
                 // don't bother moving const-statements.
-                if (m_moveVarStatements && m_conditionalCommentLevel == 0)
+                // and don't move exported vars. The declaration is part of the export statement, so moving it
+                // would leave an export without a declaration behind.
+                if (m_moveVarStatements && m_conditionalCommentLevel == 0 && !(node.Parent is ExportStatement))
                 {
                     if (m_varStatements == null)
                     {
