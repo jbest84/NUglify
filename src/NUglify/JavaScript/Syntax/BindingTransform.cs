@@ -1,4 +1,4 @@
-﻿// BindingsVisitor.cs
+// BindingsVisitor.cs
 //
 // Copyright 2013 Microsoft Corporation
 //
@@ -217,6 +217,17 @@ namespace NUglify.JavaScript.Syntax
 
         static ObjectLiteralField ConvertFromBindingObjectName(ObjectLiteralField bindingLiteral)
         {
+            if (bindingLiteral is ComputedPropertyField computedField)
+            {
+                return new ComputedPropertyField(computedField.ArrayNode, computedField.Context)
+                {
+                    ColonContext = computedField.ColonContext,
+                    IsIdentifier = computedField.IsIdentifier,
+                    MayHaveIssues = computedField.MayHaveIssues,
+                    TerminatingContext = computedField.TerminatingContext
+                };
+            }
+
             ObjectLiteralField name = null;
             if (bindingLiteral != null)
             {
@@ -238,6 +249,11 @@ namespace NUglify.JavaScript.Syntax
 
         static AstNode ConvertToBinding(AstNode node)
         {
+            if (node == null)
+            {
+                return null;
+            }
+
             ArrayLiteral arrayLiteral;
             ObjectLiteral objectLiteral;
             ObjectLiteralProperty objectProperty;
@@ -254,9 +270,15 @@ namespace NUglify.JavaScript.Syntax
             if (node is UnaryExpression unary && unary.OperatorToken == JSToken.RestSpread)
             {
 	            var binding = ConvertToBinding(unary.Operand);
+                if (binding == null)
+                {
+                    return null;
+                }
+
                 return new UnaryExpression(node.Context)
                 {
                     OperatorToken = JSToken.RestSpread,
+                    OperatorContext = unary.OperatorContext,
                     Operand = binding
                 };
             }
@@ -362,10 +384,16 @@ namespace NUglify.JavaScript.Syntax
             ObjectLiteralProperty newProperty = null;
             if (objectProperty != null)
             {
+                var value = ConvertToBindingElement(objectProperty.Value);
+                if (value == null)
+                {
+                    return null;
+                }
+
                 newProperty = new ObjectLiteralProperty(objectProperty.Context)
                 {
                     Name = ConvertToBindingObjectName(objectProperty.Name),
-                    Value = ConvertToBindingElement(objectProperty.Value),
+                    Value = value,
                     TerminatingContext = objectProperty.TerminatingContext
                 };
             }
@@ -389,7 +417,8 @@ namespace NUglify.JavaScript.Syntax
                 {
                     Binding = binding,
                     AssignContext = assignment.OperatorContext,
-                    Initializer = assignment.Operand2
+                    Initializer = assignment.Operand2,
+                    TerminatingContext = assignment.TerminatingContext
                 };
             }
 
@@ -398,6 +427,17 @@ namespace NUglify.JavaScript.Syntax
 
         static ObjectLiteralField ConvertToBindingObjectName(ObjectLiteralField objectName)
         {
+            if (objectName is ComputedPropertyField computedField)
+            {
+                return new ComputedPropertyField(computedField.ArrayNode, computedField.Context)
+                {
+                    IsIdentifier = computedField.IsIdentifier,
+                    ColonContext = computedField.ColonContext,
+                    MayHaveIssues = computedField.MayHaveIssues,
+                    TerminatingContext = computedField.TerminatingContext
+                };
+            }
+
             ObjectLiteralField newName = null;
             if (objectName != null)
             {

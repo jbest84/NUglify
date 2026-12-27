@@ -192,7 +192,8 @@ namespace NUglify.JavaScript.Syntax
                     // In object binding patterns with a rest element, earlier properties participate
                     // in the exclusion set for the rest object even if their bound locals are unused.
                     // Keep the property in the pattern so object rest semantics stay intact.
-                    if (HasObjectRestSibling(property))
+                    // Also keep properties with non-constant computed keys so their side effects run.
+                    if (HasObjectRestSibling(property) || HasNonConstantComputedKey(property))
                     {
                         return false;
                     }
@@ -298,6 +299,22 @@ namespace NUglify.JavaScript.Syntax
                     && unaryExpression.OperatorToken == JSToken.RestSpread)
                 {
                     return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool HasNonConstantComputedKey(ObjectLiteralProperty property)
+        {
+            if (property?.Name is ComputedPropertyField computed && computed.ArrayNode?.Elements != null)
+            {
+                foreach (var element in computed.ArrayNode.Elements)
+                {
+                    if (element != null && !element.IsConstant)
+                    {
+                        return true;
+                    }
                 }
             }
 

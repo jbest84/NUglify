@@ -1685,6 +1685,23 @@ var second;
         [TestCase("var f = ({ a: b = (1, 2) }) => b;", "var f=({a:n=(1,2)})=>n")]
         [TestCase("var f = ({ a: b = ({ c: d = 1 }) => d }) => b;", "var f=({a:n=({c:n=1})=>n})=>n")]
         [TestCase("var f = async ({ a: b = 1 }) => b;", "var f=async({a:n=1})=>n")]
+        [TestCase("var f = ({ a: b = 1, c: d = b }) => d;", "var f=({a:n=1,c:t=n})=>t")]
+        [TestCase("var f = ([a = 1, b = a]) => b;", "var f=([n=1,t=n])=>t")]
+        [TestCase("var f = ([a = (1, 2)]) => a;", "var f=([n=(1,2)])=>n")]
+        [TestCase("var f = ([...[a = 1]]) => a;", "var f=([...[n=1]])=>n")]
+        [TestCase("var f = (...[a = 1]) => a;", "var f=(...[n=1])=>n")]
+        [TestCase("var f = ({ a: b = c = 1 }) => b;", "var f=({a:n=c=1})=>n")]
+        [TestCase("var f = ({ a: b = 1, c = 2 }) => b + c;", "var f=({a:n=1,c:t=2})=>n+t")]
+        [TestCase("\"use strict\"; var f = ({ a: b = 1, a: c = 2 }) => b + c;", "\"use strict\";var f=({a:n=1,a:t=2})=>n+t")]
+        [TestCase("var f = ({ a: [b = 1, ,] = [] }) => b;", "var f=({a:[n=1]=[]})=>n")]
+        [TestCase("function g(key) { return ({ [key]: b = 1 }) => b; }", "function g(n){return({[n]:t=1})=>t}")]
+        [TestCase("var f = (k) => ({ [k]: b = 1 }) => b;", "var f=n=>({[n]:t=1})=>t")]
+        [TestCase("var f = ({ a: b = sideEffect() }) => 1;", "var f=({a:n=sideEffect()})=>1")]
+        [TestCase("var f = ([a = sideEffect()]) => 1;", "var f=([n=sideEffect()])=>1")]
+        [TestCase("var f = ({ a: b = sideEffect() } = {}) => 1;", "var f=({a:n=sideEffect()}={})=>1")]
+        [TestCase("var f = (x, { a: b = sideEffect() }) => x;", "var f=(n,{a:t=sideEffect()})=>n")]
+        [TestCase("var f = ({ [sideEffect()]: b }) => 1;", "var f=({[sideEffect()]:n})=>1")]
+        [TestCase("function f({ a: b = sideEffect() }) { return 1; }", "function f({a:n=sideEffect()}){return 1}")]
         public void ArrowParameterPatternKeepsDefaults(string source, string expected)
         {
             AssertMinified(source, expected);
@@ -1693,8 +1710,22 @@ var second;
 
         [TestCase("var f = ({ a: b.c = 1 }) => b;")]
         [TestCase("var f = ({ a: b += 1 }) => b;")]
+        [TestCase("var f = ({ a: b ??= 1 }) => b;")]
         [TestCase("var f = ([a.b = 1]) => a;")]
         [TestCase("var f = (...a = []) => a;")]
+        [TestCase("var f = ([...a = 1]) => a;")]
+        [TestCase("var f = ({ ...a = 1 }) => a;")]
+        [TestCase("var f = ([...a.b]) => a;")]
+        [TestCase("var f = ({ ...a.b }) => a;")]
+        [TestCase("var f = ({ a: = 1 }) => 1;")]
+        [TestCase("var f = ([ = 1 ]) => 1;")]
+        [TestCase("var f = ({ a: }) => 1;")]
+        [TestCase("var f = ( = 1 ) => 1;")]
+        [TestCase("var f = ({ a() {} }) => 1;")]
+        [TestCase("var f = ({ a: (b) = 1 }) => b;")]
+        [TestCase("var f = ([(a) = 1]) => a;")]
+        [TestCase("var f = ({ a: (b = 1) }) => b;")]
+        [TestCase("var f = ({ a: b = 1, c: b = 2 }) => b;")]
         public void ArrowParameterPatternRejectsInvalidTargets(string source)
         {
             Assert.That(Uglify.Js(source).HasErrors, Is.True);

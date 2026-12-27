@@ -2733,8 +2733,9 @@ namespace NUglify.JavaScript.Visitors
                         var paramDecl = node.ParameterDeclarations[ndx] as ParameterDeclaration;
                         if (paramDecl != null)
                         {
-                            // Evaluating a default can execute code even when the binding is unused.
-                            foundLastReference |= paramDecl.Initializer != null && !paramDecl.Initializer.IsConstant;
+                            // Evaluating a default or computed key can execute code even when the binding is unused.
+                            foundLastReference |= (paramDecl.Initializer != null && !paramDecl.Initializer.IsConstant)
+                                || HasNonConstantBindingEffect(paramDecl.Binding);
                             if (CheckParametersAreReferenced(paramDecl.Binding, removeIfUnreferenced, foundLastReference))
                             {
                                 // if we've already hit a referenced parameter, then we couldn't delete this
@@ -2869,6 +2870,72 @@ namespace NUglify.JavaScript.Visitors
             else if ((objectLiteral = binding as ObjectLiteral) != null)
             {
                 objectLiteral.Properties.ForEach<ObjectLiteralProperty>(property => TrimTrailingElisionsFromArrayBindings(property.Value));
+            }
+            else if (binding is InitializerNode initializer)
+            {
+                TrimTrailingElisionsFromArrayBindings(initializer.Binding);
+            }
+            else if (binding is UnaryExpression unary && unary.OperatorToken == JSToken.RestSpread)
+            {
+                TrimTrailingElisionsFromArrayBindings(unary.Operand);
+            }
+        }
+
+        static bool HasNonConstantBindingEffect(AstNode binding)
+        {
+            switch (binding)
+            {
+                case InitializerNode initializer:
+                    return (initializer.Initializer != null && !initializer.Initializer.IsConstant)
+                        || HasNonConstantBindingEffect(initializer.Binding);
+
+                case ArrayLiteral arrayLiteral:
+                    if (arrayLiteral.Elements != null)
+                    {
+                        foreach (var element in arrayLiteral.Elements)
+                        {
+                            if (HasNonConstantBindingEffect(element))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    return false;
+
+                case ObjectLiteral objectLiteral:
+                    if (objectLiteral.Properties != null)
+                    {
+                        foreach (var property in objectLiteral.Properties)
+                        {
+                            if (HasNonConstantBindingEffect(property))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    return false;
+
+                case ObjectLiteralProperty property:
+                    if (property.Name is ComputedPropertyField computed && computed.ArrayNode?.Elements != null)
+                    {
+                        foreach (var element in computed.ArrayNode.Elements)
+                        {
+                            if (element != null && !element.IsConstant)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+
+                    return HasNonConstantBindingEffect(property.Value);
+
+                case UnaryExpression unary when unary.OperatorToken == JSToken.RestSpread:
+                    return HasNonConstantBindingEffect(unary.Operand);
+
+                default:
+                    return false;
             }
         }
 
@@ -3448,7 +3515,7 @@ namespace NUglify.JavaScript.Visitors
                 {
                     node.Properties.ForEach<ObjectLiteralProperty>(property =>
                         {
-                            if (property.Name == null)
+                            if (property.Name == null && property.Value != null)
                             {
                                 // implicit object property name! if we change the variable name,
                                 // we will pick up the WRONG property name!

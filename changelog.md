@@ -2,6 +2,7 @@
 
 ## v1.24.3
 - Fixed CSS minification rewriting `none` to `0` in `@media` queries (e.g. `(hover: none)`, `(pointer: none)`, `(forced-colors: none)`) following a `border*` or `outline` declaration, restricted `none` to `0` reduction to single-term shorthand values, and ensured declaration-scoped parser flags are reset across early returns, errors, and reused `CssParser` instances (#497).
+- Fixed JavaScript minification dropping default values inside destructured arrow function parameters (`JS1317`), preserved computed property keys and side-effecting nested defaults/keys in destructured parameters, and guarded malformed binding targets and nested rest defaults against `NullReferenceException` (#498).
 
 
 ## v1.24.2
