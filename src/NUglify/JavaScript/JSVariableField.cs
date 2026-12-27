@@ -150,7 +150,7 @@ namespace NUglify.JavaScript
 
         public bool CanCrunch
         {
-            get { return m_canCrunch; }
+            get { return m_canCrunch && (OuterField == null || OuterField.CanCrunch); }
             set 
             { 
                 m_canCrunch = value;
@@ -244,7 +244,7 @@ namespace NUglify.JavaScript
             set
             {
                 // only set this if we CAN
-                if (m_canCrunch)
+                if (CanCrunch)
                 {
                     // if this is an outer reference, pass this on to the outer field
                     if (OuterField != null)

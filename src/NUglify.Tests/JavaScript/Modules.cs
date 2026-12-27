@@ -122,6 +122,17 @@ namespace NUglify.Tests.JavaScript
         [TestCase("export var a=0;for(var i=0;i<2;i++)a+=i", "export var a=0;for(var n=0;n<2;n++)a+=n")]
         [TestCase("a=1;log(a);export var a;for(var k in foo)a=k", "a=1;log(a);export var a;for(var n in foo)a=n")]
         [TestCase("export var a=1;log(a);var b=foo();log(b,b);var c=foo();log(c,c)", "var n,t;export var a=1;log(a);n=foo();log(n,n);t=foo();log(t,t)")]
+        [TestCase("export var a=1;export var b=2", "export var a=1,b=2")]
+        [TestCase("export var a=1;var a=foo();log(a);var b=bar();log(b)", "var a,n;export var a=1;a=foo();log(a);n=bar();log(n)")]
+        [TestCase("export var a=(function(){var x=foo();log(x);var y=bar();log(y);return x+y})()", "export var a=function(){var t=foo(),n;return log(t),n=bar(),log(n),t+n}()")]
+        [TestCase("var local=foo();export var{a:b=local}=bar();var e=baz();log(e)", "var t=foo(),n;export var{a:b=t}=bar();n=baz();log(n)")]
+        [TestCase("import{x}from\"mod\";export var a=x;var b=foo();log(b);var c=bar();log(c)", "var n,t;import{x as i}from\"mod\";export var a=i;n=foo();log(n);t=bar();log(t)")]
+        [TestCase("export{b};export var a=1;var b=2;log(a);var c=3;log(c)", "var n,t;export var a=1;n=2;log(a);t=3;log(t);export{n as b}")]
+        [TestCase("export var n=1;export function f(x){return x+n}", "export function f(t){return t+n}export var n=1")]
+        [TestCase("export var n=1;export var f=x=>x+n", "export var n=1,f=t=>t+n")]
+        [TestCase("export var n=1;export function f(){var x=foo();return x+n}", "export function f(){var t=foo();return t+n}export var n=1")]
+        [TestCase("export let n=1;export function f(x){return x+n}", "export function f(t){return t+n}export let n=1")]
+        [TestCase("export const n=1;export function f(x){return x+n}", "export function f(t){return t+n}export const n=1")]
         public void ExportedVarsAreNotMoved(string source, string expected)
         {
             var result = Uglify.Js(source, new CodeSettings { SourceMode = JavaScriptSourceMode.Module });
