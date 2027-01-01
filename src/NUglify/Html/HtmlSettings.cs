@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using NUglify.Css;
@@ -39,6 +39,7 @@ namespace NUglify.Html
             CssSettings = new CssSettings();
             Indent = "  ";
             OutputTextNodesOnNewLine = true;
+            MaxNestingDepth = 256;
 
             InlineTagsPreservingSpacesAround = new[]
             {
@@ -291,6 +292,12 @@ namespace NUglify.Html
         /// Default: false
         /// </summary>
         public bool AlphabeticallyOrderAttributes { get; set; }
+
+        /// <summary>
+        /// Gets or sets the maximum element nesting depth allowed when parsing and minifying HTML.
+        /// Default is 256. Values less than or equal to 0 fall back to the default (256).
+        /// </summary>
+        public int MaxNestingDepth { get; set; }
 
         /// <summary>
         /// Returns settings to output pretty/formatted HTML

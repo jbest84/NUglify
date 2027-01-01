@@ -1,4 +1,4 @@
-﻿// CssSettings.cs
+// CssSettings.cs
 //
 // Copyright 2010 Microsoft Corporation
 //
@@ -37,6 +37,7 @@ namespace NUglify.Css
 			ExcludeVendorPrefixes = new List<string>();
 			DecodeEscapes = true;
             AbbreviateHexColor = true;
+			MaxNestingDepth = 256;
 		}
 
 		/// <summary>
@@ -77,7 +78,8 @@ namespace NUglify.Css
 				RemoveEmptyBlocks = RemoveEmptyBlocks,
 				IgnoreRazorEscapeSequence = IgnoreRazorEscapeSequence,
 				DecodeEscapes = DecodeEscapes,
-                AbbreviateHexColor = AbbreviateHexColor
+                AbbreviateHexColor = AbbreviateHexColor,
+				MaxNestingDepth = MaxNestingDepth
             };
 
 			// add the resource strings (if any)
@@ -146,6 +148,12 @@ namespace NUglify.Css
 		/// Gets or sets a value indicating whether unicode escape strings (eg. '\ff0e') would be replaced by it's actual character or not. Default is true.
 		/// </summary>
 		public bool DecodeEscapes { get; set; }
+
+		/// <summary>
+		/// Gets or sets the maximum nesting depth allowed for recursive CSS parser constructs.
+		/// Default is 256. Values less than or equal to 0 fall back to the default (256).
+		/// </summary>
+		public int MaxNestingDepth { get; set; }
 
 		/// <summary>
 		/// Controls if individual declarations should contain whitespace

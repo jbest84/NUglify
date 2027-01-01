@@ -1,4 +1,4 @@
-﻿// Copyright (c) Alexandre Mutel. All rights reserved.
+// Copyright (c) Alexandre Mutel. All rights reserved.
 // This file is licensed under the BSD-Clause 2 license. 
 // See the license.txt file in the project root for more information.
 
@@ -32,6 +32,16 @@ namespace NUglify.Html
 	    HtmlElement bodyElement;
 	    HtmlDocument rootDocument;
 
+	    const int DefaultMaxNestingDepth = 256;
+
+	    int MaxNestingDepth => settings != null && settings.MaxNestingDepth > 0
+	        ? settings.MaxNestingDepth
+	        : DefaultMaxNestingDepth;
+
+	    sealed class HtmlNestingDepthExceededException : Exception
+	    {
+	    }
+
 
 	    /// <summary>
 	    /// Initializes a new instance of the <see cref="HtmlParser"/> class.
@@ -61,6 +71,9 @@ namespace NUglify.Html
         public HtmlDocument Parse()
         {
             stack.Clear();
+            htmlElement = null;
+            headElement = null;
+            bodyElement = null;
 
             rootDocument = new HtmlDocument
             {
@@ -68,32 +81,42 @@ namespace NUglify.Html
             };
             PushStack(rootDocument);
 
-            c = NextChar();
-            while (true)
+            try
             {
-                if (c == 0)
+                c = NextChar();
+                while (true)
                 {
-                    break;
+                    if (c == 0)
+                    {
+                        break;
+                    }
+
+                    if (c == '<')
+                    {
+                        TryProcessTag();
+                    }
+                    else
+                    {
+                        AppendText(c);
+                        c = NextChar();
+                    }
                 }
 
-                if (c == '<')
-                {
-                    TryProcessTag();
-                }
-                else
-                {
-                    AppendText(c);
-                    c = NextChar();
-                }
+                // Close all remaining tags
+                CloseTags(1, GetSourceLocation(), "root");
+
+                // Check all non empty tests to report warning
+                CheckElements();
+
+                return (HtmlDocument) stack[0];
             }
-
-            // Close all remaining tags
-            CloseTags(1, GetSourceLocation(), "root");
-
-            // Check all non empty tests to report warning
-            CheckElements();
-
-            return (HtmlDocument) stack[0];
+            catch (HtmlNestingDepthExceededException)
+            {
+                var location = startTagLocation.Line > 0 ? startTagLocation : GetSourceLocation();
+                Error(location, $"Maximum nesting depth ({MaxNestingDepth}) exceeded");
+                stack.Clear();
+                return null;
+            }
         }
 
         void CheckElements()
@@ -749,6 +772,11 @@ namespace NUglify.Html
         HtmlElement PushStack(HtmlElement element)
         {
             if (element == null) throw new ArgumentNullException(nameof(element));
+            if (stack.Count > MaxNestingDepth)
+            {
+                throw new HtmlNestingDepthExceededException();
+            }
+
             stack.Add(element);
 
             if (element.Name == "html")

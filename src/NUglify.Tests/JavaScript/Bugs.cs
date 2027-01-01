@@ -1961,6 +1961,104 @@ var second;
             }
         }
 
+        [TestCase("BinaryChain")]
+        [TestCase("MemberChain")]
+        [TestCase("CallChain")]
+        [TestCase("IndexChain")]
+        [TestCase("ExponentChain")]
+        [TestCase("AssignmentChain")]
+        [TestCase("NewChain")]
+        [TestCase("OptionalMemberChain")]
+        [TestCase("TaggedTemplateChain")]
+        [TestCase("LeftNestedParenBinaryChain")]
+        [TestCase("ComputedPropertyBinaryChain")]
+        public void DeeplyChainedJavaScriptDoesNotStackOverflow(string kind)
+        {
+            const int length = 30000;
+            var sb = new StringBuilder();
+            switch (kind)
+            {
+                case "BinaryChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("+a");
+                    sb.Append(';');
+                    break;
+                case "MemberChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append(".b");
+                    sb.Append(';');
+                    break;
+                case "CallChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("()");
+                    sb.Append(';');
+                    break;
+                case "IndexChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("[0]");
+                    sb.Append(';');
+                    break;
+                case "ExponentChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("**a");
+                    sb.Append(';');
+                    break;
+                case "AssignmentChain":
+                    for (var i = 0; i < length; i++) sb.Append("a=");
+                    sb.Append("1;");
+                    break;
+                case "NewChain":
+                    sb.Append("var x=");
+                    for (var i = 0; i < length; i++) sb.Append("new ");
+                    sb.Append("a;");
+                    break;
+                case "OptionalMemberChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("?.b");
+                    sb.Append(';');
+                    break;
+                case "TaggedTemplateChain":
+                    sb.Append("var x=a");
+                    for (var i = 0; i < length; i++) sb.Append("`x`");
+                    sb.Append(';');
+                    break;
+                case "LeftNestedParenBinaryChain":
+                    // 100 nested parens, each adding a 100-term binary chain: parser recursion <= 100
+                    // and each local chain <= 100, yet combined AST depth would be > 10,000.
+                    sb.Append("var x=");
+                    sb.Append('(', 100);
+                    sb.Append('a');
+                    for (var i = 0; i < 100; i++)
+                    {
+                        for (var j = 0; j < 100; j++) sb.Append("+a");
+                        sb.Append(')');
+                    }
+                    sb.Append(';');
+                    break;
+                case "ComputedPropertyBinaryChain":
+                    sb.Append("var x={[a");
+                    for (var i = 0; i < 100; i++)
+                    {
+                        sb.Insert(8, '(');
+                    }
+                    for (var i = 0; i < 100; i++)
+                    {
+                        for (var j = 0; j < 100; j++) sb.Append("+a");
+                        sb.Append(')');
+                    }
+                    sb.Append("]:1};");
+                    break;
+                default:
+                    Assert.Fail($"Unknown case: {kind}");
+                    break;
+            }
+
+            var result = Uglify.Js(sb.ToString());
+            Assert.That(result.HasErrors, Is.True);
+            Assert.That(result.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True,
+                () => "Expected NestingDepthExceeded error, got: " + string.Join("; ", result.Errors));
+        }
+
         [Test]
         public void ModerateJavaScriptNestingStillSucceedsAndParserRecoversAfterDepthError()
         {
@@ -1981,6 +2079,65 @@ var second;
             var recoveredBlock = parser.Parse("var x = 1 + 2;");
             Assert.That(recoveredBlock, Is.Not.Null);
             Assert.That(errors, Is.Empty);
+
+            // Moderate binary/member/call chains and long comma sequences still succeed
+            var moderateAdd = "var x=a" + string.Concat(Enumerable.Repeat("+a", 700)) + ";";
+            AssertDoesNotThrow(moderateAdd);
+            var moderateMember = "var x=a" + string.Concat(Enumerable.Repeat(".b", 50)) + ";";
+            AssertDoesNotThrow(moderateMember);
+            var deepObject = "var o=" + string.Concat(Enumerable.Repeat("{a:", 200)) + "1" + new string('}', 200) + ";";
+            AssertDoesNotThrow(deepObject);
+            var longComma = "f(" + string.Join(",", Enumerable.Repeat("a", 1000)) + ");";
+            AssertDoesNotThrow(longComma);
+            var longCommaExpr = string.Join(",", Enumerable.Repeat("a()", 1000)) + ";";
+            AssertDoesNotThrow(longCommaExpr);
+
+            // Parser also recovers cleanly after hitting chain depth limit
+            errors.Clear();
+            var tooLongChain = "var x=a" + string.Concat(Enumerable.Repeat("+a", 1500)) + ";";
+            Assert.That(parser.Parse(tooLongChain), Is.Null);
+            Assert.That(errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True);
+
+            errors.Clear();
+            Assert.That(parser.Parse("var y = 1 + 2;"), Is.Not.Null);
+            Assert.That(errors, Is.Empty);
+        }
+
+        [Test]
+        public void ConfigurableJavaScriptDepthLimitsAreRespected()
+        {
+            var chain50 = "var x=a" + string.Concat(Enumerable.Repeat("+a", 50)) + ";";
+            var restrictedAst = Uglify.Js(chain50, new CodeSettings { MaxAstDepth = 20 });
+            Assert.That(restrictedAst.HasErrors, Is.True);
+            Assert.That(restrictedAst.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True);
+
+            var chain1200 = "var x=a" + string.Concat(Enumerable.Repeat("+a", 1200)) + ";";
+            Assert.That(Uglify.Js(chain1200).HasErrors, Is.True);
+            var raisedAst = Uglify.Js(chain1200, new CodeSettings { MaxAstDepth = 1500 });
+            Assert.That(raisedAst.HasErrors, Is.False,
+                () => "Unexpected errors: " + string.Join("; ", raisedAst.Errors));
+
+            var parens50 = new string('(', 50) + "1" + new string(')', 50);
+            var restrictedNesting = Uglify.Js(parens50, new CodeSettings { MaxNestingDepth = 20 });
+            Assert.That(restrictedNesting.HasErrors, Is.True);
+            Assert.That(restrictedNesting.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True);
+
+            var parens300 = new string('(', 300) + "1" + new string(')', 300);
+            Assert.That(Uglify.Js(parens300).HasErrors, Is.True);
+            var raisedNesting = Uglify.Js(parens300, new CodeSettings { MaxNestingDepth = 400 });
+            Assert.That(raisedNesting.HasErrors, Is.False,
+                () => "Unexpected errors: " + string.Join("; ", raisedNesting.Errors));
+
+            // Non-positive values fall back to safe defaults
+            var fallback = Uglify.Js(chain1200, new CodeSettings { MaxAstDepth = 0, MaxNestingDepth = -5 });
+            Assert.That(fallback.HasErrors, Is.True);
+            Assert.That(fallback.Errors.Any(e => e.ErrorNumber == (int)JSError.NestingDepthExceeded), Is.True);
+
+            // Clone preserves both properties
+            var original = new CodeSettings { MaxNestingDepth = 333, MaxAstDepth = 1444 };
+            var cloned = original.Clone();
+            Assert.That(cloned.MaxNestingDepth, Is.EqualTo(333));
+            Assert.That(cloned.MaxAstDepth, Is.EqualTo(1444));
         }
 
         private void AssertMinified(string source, string expected)

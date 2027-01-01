@@ -621,6 +621,31 @@ body
             Assert.That(recovered, Is.EqualTo("body{color:#f00}"));
         }
 
+        [Test]
+        public void ConfigurableCssMaxNestingDepthIsRespected()
+        {
+            var nested50 = "a{b:" + string.Concat(Enumerable.Repeat("f(", 50)) + "1" + new string(')', 50) + "}";
+            var restricted = Uglify.Css(nested50, new CssSettings { MaxNestingDepth = 20 });
+            Assert.That(restricted.HasErrors, Is.True);
+            Assert.That(restricted.Errors.Any(e => e.ErrorNumber == (int)CssErrorCode.NestingDepthExceeded), Is.True);
+
+            var nested300 = "a{b:" + string.Concat(Enumerable.Repeat("f(", 300)) + "1" + new string(')', 300) + "}";
+            Assert.That(Uglify.Css(nested300).HasErrors, Is.True);
+            var raised = Uglify.Css(nested300, new CssSettings { MaxNestingDepth = 350 });
+            Assert.That(raised.HasErrors, Is.False,
+                () => "Unexpected CSS errors: " + string.Join("; ", raised.Errors));
+            Assert.That(raised.Code, Is.EqualTo(nested300));
+
+            // Non-positive value falls back to default (256)
+            var fallback = Uglify.Css(nested300, new CssSettings { MaxNestingDepth = 0 });
+            Assert.That(fallback.HasErrors, Is.True);
+            Assert.That(fallback.Errors.Any(e => e.ErrorNumber == (int)CssErrorCode.NestingDepthExceeded), Is.True);
+
+            // Clone preserves MaxNestingDepth
+            var cloned = new CssSettings { MaxNestingDepth = 444 }.Clone();
+            Assert.That(cloned.MaxNestingDepth, Is.EqualTo(444));
+        }
+
         private void AssertMinified(string source, string expected)
         {
             var result = Uglify.Css(source);

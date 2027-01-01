@@ -1,9 +1,10 @@
-﻿// Copyright (c) Alexandre Mutel. All rights reserved.
+// Copyright (c) Alexandre Mutel. All rights reserved.
 // This file is licensed under the BSD-Clause 2 license. 
 // See the license.txt file in the project root for more information.
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using NUglify.Css;
 using NUglify.Helpers;
 using NUglify.JavaScript;
@@ -17,6 +18,17 @@ namespace NUglify.Html
         readonly List<HtmlText> pendingTexts;
         readonly HtmlSettings settings;
         int xmlNamespaceCount;
+        int nestingDepth;
+
+        const int DefaultMaxNestingDepth = 256;
+
+        int MaxNestingDepth => settings != null && settings.MaxNestingDepth > 0
+            ? settings.MaxNestingDepth
+            : DefaultMaxNestingDepth;
+
+        sealed class HtmlNestingDepthExceededException : Exception
+        {
+        }
 
         static readonly Dictionary<string, bool> AttributesRemovedIfEmpty = new[]
         {
@@ -50,46 +62,95 @@ namespace NUglify.Html
 
         public void Minify()
         {
-            ProcessChildren(html);
-            if (settings.CollapseWhitespaces)
+            nestingDepth = 0;
+            try
             {
-                TrimPendingTextNodes();
+                ProcessChildren(html);
+                if (settings.CollapseWhitespaces)
+                {
+                    TrimPendingTextNodes();
+                }
+            }
+            catch (HtmlNestingDepthExceededException)
+            {
+                Errors.Add(new UglifyError()
+                {
+                    IsError = true,
+                    Message = $"Maximum nesting depth ({MaxNestingDepth}) exceeded"
+                });
+                HasErrors = true;
+            }
+            catch (InsufficientExecutionStackException)
+            {
+                Errors.Add(new UglifyError()
+                {
+                    IsError = true,
+                    Message = $"Maximum nesting depth ({MaxNestingDepth}) exceeded"
+                });
+                HasErrors = true;
             }
         }
 
         void ProcessNode(HtmlNode node)
         {
             var element = node as HtmlElement;
+            if (element != null)
+            {
+                if (++nestingDepth > MaxNestingDepth)
+                {
+                    --nestingDepth;
+                    throw new HtmlNestingDepthExceededException();
+                }
+
+                try
+                {
+                    RuntimeHelpers.EnsureSufficientExecutionStack();
+                }
+                catch (InsufficientExecutionStackException)
+                {
+                    --nestingDepth;
+                    throw;
+                }
+            }
+
             bool isInXml = element?.Descriptor != null && (element.Descriptor.Category & ContentKind.Xml) != 0;
             if (isInXml)
 	            xmlNamespaceCount++;
 
-            // If we have a rogue closing tag, just remove it and pretend we never encountered it
-            if (settings.RemoveInvalidClosingTags && element?.Kind == ElementKind.Closing)
+            try
             {
-                element.Remove();
-            }
-            else
-            {
-                TrimNodeOnStart(node);
-
-                bool isContentNonCollapsible = false;
-                if (element != null && settings.TagsWithNonCollapsibleWhitespaces.ContainsKey(element.Name))
+                // If we have a rogue closing tag, just remove it and pretend we never encountered it
+                if (settings.RemoveInvalidClosingTags && element?.Kind == ElementKind.Closing)
                 {
-                    pendingTagNonCollapsibleWithSpaces++;
-                    isContentNonCollapsible = true;
+                    element.Remove();
                 }
+                else
+                {
+                    TrimNodeOnStart(node);
 
-                ProcessChildren(node);
+                    bool isContentNonCollapsible = false;
+                    if (element != null && settings.TagsWithNonCollapsibleWhitespaces.ContainsKey(element.Name))
+                    {
+                        pendingTagNonCollapsibleWithSpaces++;
+                        isContentNonCollapsible = true;
+                    }
 
-                TrimNodeOnEnd(node);
+                    ProcessChildren(node);
 
-                if (isContentNonCollapsible)
-	                pendingTagNonCollapsibleWithSpaces--;
+                    TrimNodeOnEnd(node);
+
+                    if (isContentNonCollapsible)
+	                    pendingTagNonCollapsibleWithSpaces--;
+                }
             }
+            finally
+            {
+                if (isInXml)
+	                xmlNamespaceCount--;
 
-            if (isInXml)
-	            xmlNamespaceCount--;
+                if (element != null)
+                    --nestingDepth;
+            }
         }
 
         void ProcessChildren(HtmlNode node)

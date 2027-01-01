@@ -1,7 +1,8 @@
-﻿// Copyright (c) Alexandre Mutel. All rights reserved.
+// Copyright (c) Alexandre Mutel. All rights reserved.
 // This file is licensed under the BSD-Clause 2 license. 
 // See the license.txt file in the project root for more information.
 
+using System.Text;
 using System.Text.RegularExpressions;
 using NUglify.Html;
 using NUnit.Framework;
@@ -311,6 +312,83 @@ test
 		</div>
 	</body>
 </html>");
+		}
+
+		[TestCase("Html")]
+		[TestCase("HtmlFragment")]
+		[TestCase("HtmlToText")]
+		public void DeeplyNestedHtmlDoesNotStackOverflow(string mode)
+		{
+			const int depth = 25000;
+			var sb = new StringBuilder(depth * 11 + 1);
+			for (var i = 0; i < depth; i++) sb.Append("<div>");
+			sb.Append('x');
+			for (var i = 0; i < depth; i++) sb.Append("</div>");
+
+			UglifyResult result;
+			if (mode == "HtmlToText")
+			{
+				result = Uglify.HtmlToText(sb.ToString());
+			}
+			else if (mode == "HtmlFragment")
+			{
+				result = Uglify.Html(sb.ToString(), new HtmlSettings { IsFragmentOnly = true });
+			}
+			else
+			{
+				result = Uglify.Html(sb.ToString());
+			}
+
+			Assert.That(result.HasErrors, Is.True,
+				() => "Expected nesting depth error for deeply nested HTML.");
+		}
+
+		[Test]
+		public void ModerateHtmlNestingStillSucceeds()
+		{
+			const int depth = 50;
+			var sb = new StringBuilder(depth * 11 + 1);
+			for (var i = 0; i < depth; i++) sb.Append("<div>");
+			sb.Append('x');
+			for (var i = 0; i < depth; i++) sb.Append("</div>");
+
+			var html = sb.ToString();
+			var result = Uglify.Html(html);
+			Assert.That(result.HasErrors, Is.False,
+				() => "Unexpected HTML errors: " + string.Join("; ", result.Errors));
+			equal(result.Code, html);
+
+			var textResult = Uglify.HtmlToText(html);
+			Assert.That(textResult.HasErrors, Is.False);
+			equal(textResult.Code, "x ");
+		}
+
+		[Test]
+		public void ConfigurableHtmlMaxNestingDepthIsRespected()
+		{
+			string BuildNested(int depth)
+			{
+				var sb = new StringBuilder(depth * 11 + 1);
+				for (var i = 0; i < depth; i++) sb.Append("<div>");
+				sb.Append('x');
+				for (var i = 0; i < depth; i++) sb.Append("</div>");
+				return sb.ToString();
+			}
+
+			var html50 = BuildNested(50);
+			var restricted = Uglify.Html(html50, new HtmlSettings { MaxNestingDepth = 20 });
+			Assert.That(restricted.HasErrors, Is.True);
+
+			var html300 = BuildNested(300);
+			Assert.That(Uglify.Html(html300).HasErrors, Is.True);
+			var raised = Uglify.Html(html300, new HtmlSettings { MaxNestingDepth = 350 });
+			Assert.That(raised.HasErrors, Is.False,
+				() => "Unexpected HTML errors: " + string.Join("; ", raised.Errors));
+			equal(raised.Code, html300);
+
+			// Non-positive value falls back to default (256)
+			var fallback = Uglify.Html(html300, new HtmlSettings { MaxNestingDepth = 0 });
+			Assert.That(fallback.HasErrors, Is.True);
 		}
     }
 }

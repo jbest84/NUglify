@@ -46,6 +46,8 @@ namespace NUglify.JavaScript
             this.StripDebugStatements = true;
             this.ManualRenamesProperties = true;
             this.OutputMode = OutputMode.SingleLine;
+            this.MaxNestingDepth = 256;
+            this.MaxAstDepth = 1024;
 
             // no default globals
             this.m_knownGlobals = new HashSet<string>();
@@ -109,6 +111,8 @@ namespace NUglify.JavaScript
                 LocalRenaming = this.LocalRenaming,
                 MacSafariQuirks = this.MacSafariQuirks,
                 ManualRenamesProperties = this.ManualRenamesProperties,
+                MaxAstDepth = this.MaxAstDepth,
+                MaxNestingDepth = this.MaxNestingDepth,
                 NoAutoRenameList = this.NoAutoRenameList,
                 OutputMode = this.OutputMode,
                 PreprocessOnly = this.PreprocessOnly,
@@ -831,6 +835,27 @@ namespace NUglify.JavaScript
         /// Gets or sets the <see cref="ISourceMap"/> instance. Default is null, which won't output a symbol map.
         /// </summary>
         public ISourceMap SymbolsMap
+        {
+            get;
+            set;
+        }
+
+        /// <summary>
+        /// Gets or sets the maximum nesting depth allowed for recursive JavaScript parser constructs.
+        /// Default is 256. Values less than or equal to 0 fall back to the default (256).
+        /// </summary>
+        public int MaxNestingDepth
+        {
+            get;
+            set;
+        }
+
+        /// <summary>
+        /// Gets or sets the maximum AST depth allowed for parsed JavaScript expressions and statements
+        /// (including chained binary, member, call, index, exponent, and assignment expressions).
+        /// Default is 1024. Values less than or equal to 0 fall back to the default (1024).
+        /// </summary>
+        public int MaxAstDepth
         {
             get;
             set;

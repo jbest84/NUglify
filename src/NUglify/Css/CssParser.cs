@@ -51,8 +51,12 @@ namespace NUglify.Css
         bool m_allowNestedRulesInAtRuleBodies;
         bool m_allowNestingScopePrelude;
         int m_nestedSelectorDepth;
-        const int MaxNestingDepth = 256;
+        const int DefaultMaxNestingDepth = 256;
         int m_nestingDepth;
+
+        int MaxNestingDepth => Settings != null && Settings.MaxNestingDepth > 0
+            ? Settings.MaxNestingDepth
+            : DefaultMaxNestingDepth;
 
         sealed class CssNestingDepthExceededException : Exception
         {

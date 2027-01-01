@@ -62,8 +62,17 @@ namespace NUglify.JavaScript
 
         private Dictionary<string, LabelInfo> m_labelInfo;
 
-        private const int MaxNestingDepth = 256;
+        private const int DefaultMaxNestingDepth = 256;
+        private const int DefaultMaxAstDepth = 1024;
         private int m_nestingDepth;
+
+        private int MaxNestingDepth => m_settings != null && m_settings.MaxNestingDepth > 0
+            ? m_settings.MaxNestingDepth
+            : DefaultMaxNestingDepth;
+
+        private int MaxAstDepth => m_settings != null && m_settings.MaxAstDepth > 0
+            ? m_settings.MaxAstDepth
+            : DefaultMaxAstDepth;
 
         private sealed class JSNestingDepthExceededException : Exception
         {
@@ -91,6 +100,45 @@ namespace NUglify.JavaScript
         private void ExitRecursiveConstruct()
         {
             --m_nestingDepth;
+        }
+
+        private static bool ExceedsMaxAstDepth(AstNode root, int maxDepth)
+        {
+            if (root == null)
+            {
+                return false;
+            }
+
+            var stack = new Stack<KeyValuePair<AstNode, int>>();
+            stack.Push(new KeyValuePair<AstNode, int>(root, 0));
+
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                var node = current.Key;
+                var depth = current.Value;
+
+                if (depth > maxDepth)
+                {
+                    return true;
+                }
+
+                var nextDepth = depth + 1;
+                if (node is ComputedPropertyField computed && computed.ArrayNode != null)
+                {
+                    stack.Push(new KeyValuePair<AstNode, int>(computed.ArrayNode, nextDepth));
+                }
+
+                foreach (var child in node.Children)
+                {
+                    if (child != null)
+                    {
+                        stack.Push(new KeyValuePair<AstNode, int>(child, nextDepth));
+                    }
+                }
+            }
+
+            return false;
         }
 
         #endregion
@@ -471,6 +519,12 @@ namespace NUglify.JavaScript
                 return null;
             }
             catch (InsufficientExecutionStackException)
+            {
+                ReportError(JSError.NestingDepthExceeded, forceToError: true);
+                return null;
+            }
+
+            if (ExceedsMaxAstDepth(scriptBlock, MaxAstDepth))
             {
                 ReportError(JSError.NestingDepthExceeded, forceToError: true);
                 return null;
@@ -3685,6 +3739,7 @@ namespace NUglify.JavaScript
             Stack<AstNode> termStack = null;
 
             AstNode expr = null;
+            var chainDepth = 0;
             for (; ; )
             {
                 // An unparenthesized arrow is an AssignmentExpression. A following
@@ -3706,6 +3761,15 @@ namespace NUglify.JavaScript
                     && !(inToken == JSToken.In && m_currentToken.Is(JSToken.Of))
                     && (!single || m_currentToken.IsNot(JSToken.Comma)))
                 {
+                    if (m_currentToken.Is(JSToken.Comma))
+                    {
+                        // CommaExpression flattens consecutive comma operands into an AstNodeList.
+                        chainDepth = 0;
+                    }
+                    else if (++chainDepth > MaxAstDepth)
+                    {
+                        throw new JSNestingDepthExceededException();
+                    }
                     if (opsStack == null)
                     {
                         opsStack = new Stack<SourceContext>();
@@ -4202,6 +4266,8 @@ namespace NUglify.JavaScript
             {
                 if (null == newContexts)
                     newContexts = new List<SourceContext>(4);
+                if (newContexts.Count >= MaxAstDepth)
+                    throw new JSNestingDepthExceededException();
                 newContexts.Add(m_currentToken.Clone());
                 GetNextToken();
             }
@@ -5618,23 +5684,32 @@ namespace NUglify.JavaScript
         //---------------------------------------------------------------------------------------
         private AstNode ParseMemberExpression(AstNode expression, List<SourceContext> newContexts)
         {
+            var chainDepth = 0;
             for (; ; )
             {
                 switch (m_currentToken.Token)
                 {
                     case JSToken.LeftParenthesis:
+                        if (++chainDepth > MaxAstDepth)
+                            throw new JSNestingDepthExceededException();
                         ParseMemberExpression_LeftParenthesis(ref expression, newContexts, false);
                         break;
 
                     case JSToken.LeftBracket:
+                        if (++chainDepth > MaxAstDepth)
+                            throw new JSNestingDepthExceededException();
                         ParseMemberExpression_LeftBracket(ref expression, false);
                         break;
 
                     case JSToken.AccessField:
+                        if (++chainDepth > MaxAstDepth)
+                            throw new JSNestingDepthExceededException();
                         ParseMemberExpression_AccessField(ref expression, false);
                         break;
 
                     case JSToken.OptionalChaining:
+                        if (++chainDepth > MaxAstDepth)
+                            throw new JSNestingDepthExceededException();
                         
                         var nextToken = PeekToken();
 
@@ -5652,6 +5727,8 @@ namespace NUglify.JavaScript
                             ParseMemberExpression_AccessField(ref expression, true);
                         break;
                     case JSToken.TemplateLiteral:
+                        if (++chainDepth > MaxAstDepth)
+                            throw new JSNestingDepthExceededException();
                         if (ContainsOptionalChain(expression))
                         {
                             ReportError(JSError.SyntaxError);
@@ -5663,6 +5740,8 @@ namespace NUglify.JavaScript
                         {
                             while (newContexts.Count > 0)
                             {
+                                if (++chainDepth > MaxAstDepth)
+                                    throw new JSNestingDepthExceededException();
                                 (newContexts[newContexts.Count - 1]).UpdateWith(expression.Context);
                                 expression = new CallExpression(newContexts[newContexts.Count - 1])
                                     {
@@ -6070,15 +6149,33 @@ namespace NUglify.JavaScript
         // and optional expressions inside arguments or indices are independent.
         private static bool ContainsOptionalChain(AstNode node)
         {
-            switch (node)
+            while (node != null)
             {
-                case MemberExpression member:
-                    return member.OptionalChaining || ContainsOptionalChain(member.Root);
-                case CallExpression call:
-                    return call.OptionalChaining || ContainsOptionalChain(call.Function);
-                default:
+                if (node is MemberExpression member)
+                {
+                    if (member.OptionalChaining)
+                    {
+                        return true;
+                    }
+
+                    node = member.Root;
+                }
+                else if (node is CallExpression call)
+                {
+                    if (call.OptionalChaining)
+                    {
+                        return true;
+                    }
+
+                    node = call.Function;
+                }
+                else
+                {
                     return false;
+                }
             }
+
+            return false;
         }
 
         private static bool IsAssignmentTarget(AstNode node, bool allowPattern = false)
